@@ -53,8 +53,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: '棱创 AI 桌面版 ${{ github.ref_name }}'
+          tagName: ${{ inputs.tag || github.ref_name }}
+          releaseName: '棱创 AI 桌面版 ${{ inputs.tag || github.ref_name }}'
           releaseBody: |
             棱创 AI 桌面版双端安装包（macOS Apple Silicon / Intel `.dmg` + Windows 64位 `.exe`）。
             采用 Tauri v2 原生架构，内置本机直操 + 棱创云沙箱双引擎、3 折模型直连网关、SKILL.md 技能广场与多端共享记忆 MCP。
