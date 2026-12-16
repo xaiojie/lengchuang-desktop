@@ -72,12 +72,18 @@ pub struct HttpResponseResult {
     pub headers: HashMap<String, String>,
 }
 
+pub fn is_prism_direct_host(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("://www.prism-ai.cn/")
+        || lower.contains("://prism-ai.cn/")
+        || lower.ends_with("://www.prism-ai.cn")
+        || lower.ends_with("://prism-ai.cn")
+}
+
 #[tauri::command]
 pub async fn http_request(args: HttpRequestArgs) -> Result<HttpResponseResult, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(args.timeout_ms.unwrap_or(30_000)))
-        .build()
-        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+    let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(30_000));
+    let prefer_direct = is_prism_direct_host(&args.url);
 
     let method = reqwest::Method::from_bytes(args.method.to_uppercase().as_bytes())
         .map_err(|e| format!("无效 HTTP 方法: {e}"))?;
@@ -94,12 +100,41 @@ pub async fn http_request(args: HttpRequestArgs) -> Result<HttpResponseResult, S
         }
     }
 
-    let mut req = client.request(method, &args.url).headers(hdr_map);
-    if let Some(body) = args.body {
-        req = req.body(body);
+    let build_client = |direct: bool| {
+        let mut b = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(timeout);
+        if direct {
+            b = b.no_proxy();
+        }
+        b.build().map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
+    };
+
+    let primary = build_client(prefer_direct)?;
+    let mut req = primary.request(method.clone(), &args.url).headers(hdr_map.clone());
+    if let Some(ref body) = args.body {
+        req = req.body(body.clone());
     }
 
-    let resp = req.send().await.map_err(|e| format!("网络请求失败: {e}"))?;
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(primary_err) if prefer_direct => {
+            // Fallback to system/env proxy only if direct connection fails (e.g., strict corporate firewall)
+            if let Ok(proxy_client) = build_client(false) {
+                let mut retry_req = proxy_client.request(method, &args.url).headers(hdr_map);
+                if let Some(body) = args.body {
+                    retry_req = retry_req.body(body);
+                }
+                retry_req
+                    .send()
+                    .await
+                    .map_err(|_| format!("网络请求失败: {primary_err}"))?
+            } else {
+                return Err(format!("网络请求失败: {primary_err}"));
+            }
+        }
+        Err(e) => return Err(format!("网络请求失败: {e}")),
+    };
     let status = resp.status().as_u16();
     let ok = resp.status().is_success();
     let mut resp_headers = HashMap::new();
@@ -225,6 +260,8 @@ async fn push_workspace_inner(args: PushWorkspaceArgs) -> Result<PushWorkspaceRe
     }
 
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(90))
         .build()
         .map_err(|e| format!("HTTP 初始化失败: {e}"))?;

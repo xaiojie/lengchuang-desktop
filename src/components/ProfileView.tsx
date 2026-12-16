@@ -76,16 +76,13 @@ interface WalletRes {
 }
 
 interface CreatorWalletRes {
-  wallet?: {
-    availableFen: number;
-    pendingFen: number;
+  account?: {
+    balanceFen: number;
+    frozenFen: number;
     totalEarnedFen: number;
     totalWithdrawnFen: number;
   };
-  summary?: {
-    totalSalesCount?: number;
-    publishedAppsCount?: number;
-  };
+  listedApps?: Array<{ projectId: string; title: string }>;
 }
 
 interface UsageRow {
@@ -707,24 +704,28 @@ export function ProfileView() {
                     提现与明细 <ArrowUpRight size={12} />
                   </button>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
                   <div className="lc-stat-box">
                     <div className="lc-stat-label">可提现收益</div>
                     <div className="lc-stat-value">
-                      ¥{((creator?.wallet?.availableFen ?? 0) / 100).toFixed(2)}
+                      ¥{((creator?.account?.balanceFen ?? 0) / 100).toFixed(2)}
                     </div>
                   </div>
                   <div className="lc-stat-box">
                     <div className="lc-stat-label">累计创收</div>
                     <div className="lc-stat-value">
-                      ¥{((creator?.wallet?.totalEarnedFen ?? 0) / 100).toFixed(2)}
+                      ¥{((creator?.account?.totalEarnedFen ?? 0) / 100).toFixed(2)}
                     </div>
                   </div>
                   <div className="lc-stat-box">
                     <div className="lc-stat-label">已提现</div>
                     <div className="lc-stat-value">
-                      ¥{((creator?.wallet?.totalWithdrawnFen ?? 0) / 100).toFixed(2)}
+                      ¥{((creator?.account?.totalWithdrawnFen ?? 0) / 100).toFixed(2)}
                     </div>
+                  </div>
+                  <div className="lc-stat-box">
+                    <div className="lc-stat-label">已上架应用</div>
+                    <div className="lc-stat-value">{creator?.listedApps?.length ?? 0}</div>
                   </div>
                 </div>
               </div>

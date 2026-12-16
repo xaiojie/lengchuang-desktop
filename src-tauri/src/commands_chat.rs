@@ -43,10 +43,16 @@ pub async fn chat_stream_start(
 
     let map_clone = streams.0.clone();
     tokio::spawn(async move {
-        let client = match reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .build()
-        {
+        let prefer_direct = crate::commands_prism::is_prism_direct_host(&url);
+        let build_client = |direct: bool| {
+            let mut b = reqwest::Client::builder().connect_timeout(Duration::from_secs(20));
+            if direct {
+                b = b.no_proxy();
+            }
+            b.build()
+        };
+
+        let client = match build_client(prefer_direct) {
             Ok(c) => c,
             Err(e) => {
                 let _ = app.emit(
@@ -62,16 +68,56 @@ pub async fn chat_stream_start(
             }
         };
 
-        let resp = match client
+        let first_attempt = client
             .post(&url)
             .header("Authorization", format!("Bearer {}", args.api_key.trim()))
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
-            .body(args.payload_json)
+            .body(args.payload_json.clone())
             .send()
-            .await
-        {
+            .await;
+
+        let resp = match first_attempt {
             Ok(r) => r,
+            Err(primary_err) if prefer_direct => {
+                match build_client(false) {
+                    Ok(proxy_client) => match proxy_client
+                        .post(&url)
+                        .header("Authorization", format!("Bearer {}", args.api_key.trim()))
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "text/event-stream")
+                        .body(args.payload_json)
+                        .send()
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(_) => {
+                            let _ = app.emit(
+                                "chat-stream-event",
+                                ChatStreamChunkEvent {
+                                    stream_id: stream_id.clone(),
+                                    kind: "error".into(),
+                                    data: format!("连接模型网关失败: {primary_err}"),
+                                },
+                            );
+                            let _ = map_clone.lock().map(|mut g| g.remove(&stream_id));
+                            return;
+                        }
+                    },
+                    Err(_) => {
+                        let _ = app.emit(
+                            "chat-stream-event",
+                            ChatStreamChunkEvent {
+                                stream_id: stream_id.clone(),
+                                kind: "error".into(),
+                                data: format!("连接模型网关失败: {primary_err}"),
+                            },
+                        );
+                        let _ = map_clone.lock().map(|mut g| g.remove(&stream_id));
+                        return;
+                    }
+                }
+            }
             Err(e) => {
                 let _ = app.emit(
                     "chat-stream-event",
