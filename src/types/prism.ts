@@ -1,4 +1,4 @@
-export type NavTab = 'workspace' | 'skills' | 'mall' | 'news' | 'studio';
+export type NavTab = 'workspace' | 'skills' | 'mall' | 'news' | 'studio' | 'profile';
 export type EngineMode = 'local' | 'cloud';
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -61,6 +61,7 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  reasoning?: string | null;
   toolTraces?: ToolCallTrace[];
   model?: string;
   createdAt: number;
@@ -72,9 +73,37 @@ export interface ChatSession {
   title: string;
   workdir: string;
   model: string;
+  source?: 'local' | 'cloud';
+  cloudSessionId?: string;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;
+}
+
+export interface CloudChatSummary {
+  id: string;
+  title: string;
+  provider: string;
+  model: string;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface CloudProjectThread {
+  id: string;
+  projectId: string;
+  title: string;
+  updatedAt: string;
+}
+
+export interface CloudProject {
+  id: string;
+  title: string;
+  updatedAt: string;
+  appKind?: 'web' | 'miniprogram';
+  publishedUrl?: string | null;
+  workspaceUrl: string;
+  threads?: CloudProjectThread[];
 }
 
 export interface PendingApproval {
@@ -122,14 +151,6 @@ export interface McpToolDef {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-}
-
-export interface CloudProject {
-  id: string;
-  title: string;
-  updatedAt: string;
-  publishedUrl?: string | null;
-  workspaceUrl: string;
 }
 
 export interface ExternalCliStatus {

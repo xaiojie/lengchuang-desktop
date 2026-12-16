@@ -13,6 +13,9 @@ import {
   DEFAULT_GATEWAY_MODELS,
   type ChatMessage,
   type ChatSession,
+  type CloudChatSummary,
+  type CloudProject,
+  type CloudProjectThread,
   type EngineMode,
   type GatewayModel,
   type InstalledSkill,
@@ -56,6 +59,14 @@ interface PersistedState {
   sessions: ChatSession[];
 }
 
+export function desktopAuthHeaders(token: string | null | undefined): Record<string, string> {
+  if (!token) return {};
+  return {
+    Authorization: `Bearer ${token}`,
+    'X-LC-Desktop-Session': token,
+  };
+}
+
 interface AppStoreState {
   initialized: boolean;
   nav: NavTab;
@@ -64,6 +75,7 @@ interface AppStoreState {
   rightDrawerOpen: boolean;
   showSettings: boolean;
   showPushModal: boolean;
+  pushTargetProjectId: string | null;
 
   auth: PrismAuthSession;
   customApiBaseUrl: string;
@@ -75,6 +87,16 @@ interface AppStoreState {
   sessions: ChatSession[];
   activeSessionId: string | null;
   pendingPromptDraft: string;
+
+  // Synced cloud workspace items
+  cloudChats: CloudChatSummary[];
+  cloudProjects: CloudProject[];
+  projectThreads: Record<string, CloudProjectThread[]>;
+  loadingThreads: Record<string, boolean>;
+  selectedCloudProjectId: string | null;
+  selectedCloudThreadId: string | null;
+  syncingCloud: boolean;
+  loadingCloudChatId: string | null;
 
   isStreaming: boolean;
   activeStreamId: string | null;
@@ -97,11 +119,12 @@ interface AppStoreState {
   setTheme: (theme: ThemeMode) => void;
   setRightDrawerOpen: (open: boolean) => void;
   setShowSettings: (open: boolean) => void;
-  setShowPushModal: (open: boolean) => void;
+  setShowPushModal: (open: boolean, targetProjectId?: string | null) => void;
   setSelectedModel: (modelId: string) => void;
   setWorkdir: (dir: string) => void;
   setPendingPromptDraft: (text: string) => void;
   setCustomGateway: (baseUrl: string, apiKey: string) => void;
+  updateAccountLocal: (patch: Partial<NonNullable<PrismAuthSession['account']>>) => void;
   showToast: (kind: 'info' | 'success' | 'error', text: string) => void;
   clearToast: () => void;
 
@@ -112,11 +135,21 @@ interface AppStoreState {
   syncLiveModels: () => Promise<void>;
   connectMemoryMcp: () => Promise<void>;
 
+  // Cloud workspace sync
+  syncCloudWorkspace: () => Promise<void>;
+  openCloudChat: (cloudId: string) => Promise<void>;
+  renameCloudChat: (cloudId: string, title: string) => Promise<void>;
+  deleteCloudChat: (cloudId: string) => Promise<void>;
+  loadProjectThreads: (projectId: string) => Promise<void>;
+  openCloudProject: (projectId: string, threadId?: string) => void;
+  addCloudProject: (project: CloudProject) => void;
+
   reloadInstalledSkills: () => Promise<void>;
   toggleSkillEnabled: (slug: string) => void;
 
   newSession: () => void;
   selectSession: (id: string) => void;
+  renameLocalSession: (id: string, title: string) => void;
   deleteSession: (id: string) => void;
   sendMessage: (prompt: string) => Promise<void>;
   stopStreaming: () => Promise<void>;
@@ -148,6 +181,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   rightDrawerOpen: false,
   showSettings: false,
   showPushModal: false,
+  pushTargetProjectId: null,
 
   auth: EMPTY_AUTH,
   customApiBaseUrl: '',
@@ -159,6 +193,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   sessions: [],
   activeSessionId: null,
   pendingPromptDraft: '',
+
+  cloudChats: [],
+  cloudProjects: [],
+  projectThreads: {},
+  loadingThreads: {},
+  selectedCloudProjectId: null,
+  selectedCloudThreadId: null,
+  syncingCloud: false,
+  loadingCloudChatId: null,
 
   isStreaming: false,
   activeStreamId: null,
@@ -192,7 +235,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       customApiBaseUrl: s.customApiBaseUrl,
       customApiKey: s.customApiKey,
       disabledSkillSlugs: s.disabledSkillSlugs,
-      sessions: s.sessions.slice(0, 40),
+      // Persist local sessions only; cloud sessions always sync fresh from server
+      sessions: s.sessions.filter((item) => item.source !== 'cloud').slice(0, 40),
     };
     void tauriApi.stateSave(JSON.stringify(payload)).catch(() => {});
   },
@@ -200,12 +244,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   bootstrap: async () => {
     if (get().initialized) return;
 
-    // 1. Seed 6 official SKILL.md packages idempotently
     for (const sk of OFFICIAL_SKILLS) {
       await tauriApi.skillsWritePackage(sk.slug, sk.skillMd).catch(() => {});
     }
 
-    // 2. Load default workdir & persisted state
     const defaultDir = await tauriApi.getDefaultWorkdir().catch(() => '');
     let loaded: Partial<PersistedState> = {};
     try {
@@ -216,7 +258,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     const auth = loaded.auth?.desktopSessionToken
-      ? { ...EMPTY_AUTH, ...loaded.auth, signedIn: Boolean(loaded.auth.account && loaded.auth.desktopSessionToken) }
+      ? {
+          ...EMPTY_AUTH,
+          ...loaded.auth,
+          signedIn: Boolean(loaded.auth.account && loaded.auth.desktopSessionToken),
+        }
       : EMPTY_AUTH;
 
     set({
@@ -228,19 +274,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       customApiBaseUrl: loaded.customApiBaseUrl || '',
       customApiKey: loaded.customApiKey || '',
       disabledSkillSlugs: Array.isArray(loaded.disabledSkillSlugs) ? loaded.disabledSkillSlugs : [],
-      sessions: Array.isArray(loaded.sessions) ? loaded.sessions : [],
+      sessions: Array.isArray(loaded.sessions)
+        ? loaded.sessions.map((item) => ({ ...item, source: item.source || 'local' }))
+        : [],
     });
 
     await get().reloadInstalledSkills();
 
-    // 3. If signed in, refresh profile/unmasked token, fetch live 13 models & live-connect MCP
     if (auth.signedIn) {
       await get().refreshAuth();
-      void get().syncLiveModels();
-      void get().connectMemoryMcp();
+      void Promise.all([
+        get().syncLiveModels(),
+        get().connectMemoryMcp(),
+        get().syncCloudWorkspace(),
+      ]);
     }
 
-    // 4. Consume cold-start deep link if launched via lengchuang://
     const pendingUrl = await tauriApi.takePendingDeepLink().catch(() => null);
     if (pendingUrl) {
       try {
@@ -261,7 +310,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   setRightDrawerOpen: (rightDrawerOpen) => set({ rightDrawerOpen }),
   setShowSettings: (showSettings) => set({ showSettings }),
-  setShowPushModal: (showPushModal) => set({ showPushModal }),
+  setShowPushModal: (showPushModal, targetProjectId) =>
+    set({
+      showPushModal,
+      pushTargetProjectId: showPushModal ? (targetProjectId ?? null) : null,
+    }),
   setSelectedModel: (selectedModel) => {
     set({ selectedModel });
     get().persist();
@@ -273,6 +326,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setPendingPromptDraft: (pendingPromptDraft) => set({ pendingPromptDraft }),
   setCustomGateway: (customApiBaseUrl, customApiKey) => {
     set({ customApiBaseUrl: customApiBaseUrl.trim(), customApiKey: customApiKey.trim() });
+    get().persist();
+  },
+  updateAccountLocal: (patch) => {
+    const cur = get().auth;
+    if (!cur.account) return;
+    set({
+      auth: {
+        ...cur,
+        account: { ...cur.account, ...patch },
+      },
+    });
     get().persist();
   },
 
@@ -321,8 +385,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       set({ auth: nextAuth });
       get().persist();
-      get().showToast('success', `欢迎回来，${data.account?.displayName || '开发者'}！已直连棱创 3 折网关与共享记忆。`);
-      await Promise.all([get().syncLiveModels(), get().connectMemoryMcp()]);
+      get().showToast(
+        'success',
+        `欢迎回来，${data.account?.displayName || '开发者'}！正在同步云端对话、项目与 3 折通道…`
+      );
+      await Promise.all([
+        get().syncLiveModels(),
+        get().connectMemoryMcp(),
+        get().syncCloudWorkspace(),
+      ]);
       return true;
     } catch (err) {
       get().showToast('error', err instanceof Error ? err.message : '登录票据兑换失败');
@@ -345,10 +416,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }>({
         method: 'POST',
         url: `${PRISM_AI_BASE}/api/ecosystem/desktop-auth`,
-        headers: {
-          Authorization: `Bearer ${cur.desktopSessionToken}`,
-          'X-LC-Desktop-Session': cur.desktopSessionToken,
-        },
+        headers: desktopAuthHeaders(cur.desktopSessionToken),
         body: { action: 'refresh' },
       });
 
@@ -371,18 +439,28 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
       get().persist();
     } catch {
-      // Keep cached session if temporarily offline
+      // Keep cached session if offline
     }
   },
 
   logout: () => {
     memoryMcpClient.disconnect();
-    set({
+    set((s) => ({
       auth: EMPTY_AUTH,
       mcpConnected: false,
       mcpTools: [],
       mcpError: null,
-    });
+      cloudChats: [],
+      cloudProjects: [],
+      projectThreads: {},
+      selectedCloudProjectId: null,
+      selectedCloudThreadId: null,
+      sessions: s.sessions.filter((item) => item.source !== 'cloud'),
+      activeSessionId:
+        s.sessions.find((item) => item.id === s.activeSessionId)?.source === 'cloud'
+          ? null
+          : s.activeSessionId,
+    }));
     get().persist();
     get().showToast('info', '已退出棱创 AI 账号');
   },
@@ -401,7 +479,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
       const ids = (res.data || []).map((m) => m.id).filter(Boolean);
       if (ids.length === 0) return;
-      // Preserve curated order first, append any extra live models
       const curatedIds = new Set(DEFAULT_GATEWAY_MODELS.map((m) => m.id));
       const merged: GatewayModel[] = [
         ...DEFAULT_GATEWAY_MODELS.filter((m) => ids.includes(m.id)),
@@ -430,6 +507,219 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         mcpError: err instanceof Error ? err.message : '共享记忆 MCP 连接失败',
       });
     }
+  },
+
+  syncCloudWorkspace: async () => {
+    const token = get().auth.desktopSessionToken;
+    if (!token) return;
+    set({ syncingCloud: true });
+    const headers = desktopAuthHeaders(token);
+    try {
+      const [chatsRes, projectsRes] = await Promise.allSettled([
+        nativeJson<{ sessions?: CloudChatSummary[] }>({
+          method: 'GET',
+          url: `${PRISM_AI_BASE}/api/chat/sessions`,
+          headers,
+          timeoutMs: 15_000,
+        }),
+        nativeJson<{
+          projects?: Array<{
+            id: string;
+            title?: string;
+            updatedAt?: string;
+            updated_at?: string;
+            appKind?: 'web' | 'miniprogram';
+            published?: boolean;
+            threads?: CloudProjectThread[];
+          }>;
+        }>({
+          method: 'GET',
+          url: `${PRISM_AI_BASE}/api/projects`,
+          headers,
+          timeoutMs: 15_000,
+        }),
+      ]);
+
+      const nextChats =
+        chatsRes.status === 'fulfilled' && Array.isArray(chatsRes.value.sessions)
+          ? chatsRes.value.sessions
+          : get().cloudChats;
+
+      let nextProjects = get().cloudProjects;
+      const nextThreads = { ...get().projectThreads };
+      if (projectsRes.status === 'fulfilled' && Array.isArray(projectsRes.value.projects)) {
+        nextProjects = projectsRes.value.projects.map((p) => {
+          if (Array.isArray(p.threads) && p.threads.length > 0) {
+            nextThreads[p.id] = p.threads;
+          }
+          return {
+            id: p.id,
+            title: p.title || '未命名项目',
+            updatedAt: p.updatedAt || p.updated_at || '',
+            appKind: p.appKind,
+            publishedUrl: p.published ? `${PRISM_AI_BASE}/p/${encodeURIComponent(p.id)}/` : null,
+            workspaceUrl: `${PRISM_AI_BASE}/workspace/${encodeURIComponent(p.id)}`,
+            threads: p.threads,
+          };
+        });
+      }
+
+      const curSelectedProject = get().selectedCloudProjectId;
+      const validSelected =
+        curSelectedProject && nextProjects.some((p) => p.id === curSelectedProject)
+          ? curSelectedProject
+          : nextProjects[0]?.id ?? null;
+
+      set({
+        cloudChats: nextChats,
+        cloudProjects: nextProjects,
+        projectThreads: nextThreads,
+        selectedCloudProjectId: validSelected,
+      });
+    } finally {
+      set({ syncingCloud: false });
+    }
+  },
+
+  openCloudChat: async (cloudId: string) => {
+    const token = get().auth.desktopSessionToken;
+    if (!token) return;
+    const localSessionId = `cloud_${cloudId}`;
+    set({ loadingCloudChatId: cloudId, nav: 'workspace', engine: 'local' });
+    try {
+      const data = await nativeJson<{
+        session: CloudChatSummary;
+        messages: Array<{
+          id: string;
+          role: 'user' | 'assistant';
+          content: string;
+          reasoning?: string | null;
+          model?: string | null;
+          createdAt: string;
+        }>;
+      }>({
+        method: 'GET',
+        url: `${PRISM_AI_BASE}/api/chat/sessions/${encodeURIComponent(cloudId)}`,
+        headers: desktopAuthHeaders(token),
+      });
+
+      const hydratedMessages: ChatMessage[] = (data.messages || []).map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        reasoning: m.reasoning ?? null,
+        model: m.model ?? undefined,
+        createdAt: Date.parse(m.createdAt) || Date.now(),
+      }));
+
+      const hydratedSession: ChatSession = {
+        id: localSessionId,
+        title: data.session.title || '云端对话',
+        workdir: get().workdir,
+        model: get().selectedModel,
+        source: 'cloud',
+        cloudSessionId: cloudId,
+        messages: hydratedMessages,
+        createdAt: Date.parse(data.session.createdAt) || Date.now(),
+        updatedAt: Date.parse(data.session.updatedAt) || Date.now(),
+      };
+
+      set((s) => ({
+        sessions: [
+          hydratedSession,
+          ...s.sessions.filter((item) => item.id !== localSessionId),
+        ],
+        activeSessionId: localSessionId,
+        nav: 'workspace',
+        engine: 'local',
+      }));
+    } catch (err) {
+      get().showToast('error', err instanceof Error ? err.message : '加载云端对话记录失败');
+    } finally {
+      set({ loadingCloudChatId: null });
+    }
+  },
+
+  renameCloudChat: async (cloudId: string, title: string) => {
+    const token = get().auth.desktopSessionToken;
+    const clean = title.trim();
+    if (!token || !clean) return;
+    try {
+      await nativeJson<{ ok: boolean }>({
+        method: 'PATCH',
+        url: `${PRISM_AI_BASE}/api/chat/sessions/${encodeURIComponent(cloudId)}`,
+        headers: desktopAuthHeaders(token),
+        body: { title: clean },
+      });
+      set((s) => ({
+        cloudChats: s.cloudChats.map((c) => (c.id === cloudId ? { ...c, title: clean } : c)),
+        sessions: s.sessions.map((item) =>
+          item.cloudSessionId === cloudId ? { ...item, title: clean } : item
+        ),
+      }));
+    } catch (err) {
+      get().showToast('error', err instanceof Error ? err.message : '重命名云端对话失败');
+    }
+  },
+
+  deleteCloudChat: async (cloudId: string) => {
+    const token = get().auth.desktopSessionToken;
+    if (!token) return;
+    try {
+      await nativeJson<{ ok: boolean }>({
+        method: 'DELETE',
+        url: `${PRISM_AI_BASE}/api/chat/sessions/${encodeURIComponent(cloudId)}`,
+        headers: desktopAuthHeaders(token),
+      });
+      const localId = `cloud_${cloudId}`;
+      set((s) => ({
+        cloudChats: s.cloudChats.filter((c) => c.id !== cloudId),
+        sessions: s.sessions.filter((item) => item.id !== localId),
+        activeSessionId: s.activeSessionId === localId ? null : s.activeSessionId,
+      }));
+      get().showToast('info', '已删除云端对话');
+    } catch (err) {
+      get().showToast('error', err instanceof Error ? err.message : '删除云端对话失败');
+    }
+  },
+
+  loadProjectThreads: async (projectId: string) => {
+    const token = get().auth.desktopSessionToken;
+    if (!token || get().loadingThreads[projectId]) return;
+    set((s) => ({ loadingThreads: { ...s.loadingThreads, [projectId]: true } }));
+    try {
+      const data = await nativeJson<{ threads?: CloudProjectThread[] }>({
+        method: 'GET',
+        url: `${PRISM_AI_BASE}/api/projects/${encodeURIComponent(projectId)}/threads`,
+        headers: desktopAuthHeaders(token),
+      });
+      if (Array.isArray(data.threads)) {
+        set((s) => ({
+          projectThreads: { ...s.projectThreads, [projectId]: data.threads! },
+        }));
+      }
+    } catch {
+      // ignore
+    } finally {
+      set((s) => ({ loadingThreads: { ...s.loadingThreads, [projectId]: false } }));
+    }
+  },
+
+  openCloudProject: (projectId: string, threadId?: string) => {
+    set({
+      selectedCloudProjectId: projectId,
+      selectedCloudThreadId: threadId ?? null,
+      nav: 'workspace',
+      engine: 'cloud',
+    });
+  },
+
+  addCloudProject: (project: CloudProject) => {
+    set((s) => ({
+      cloudProjects: [project, ...s.cloudProjects.filter((p) => p.id !== project.id)],
+      selectedCloudProjectId: project.id,
+      selectedCloudThreadId: null,
+    }));
   },
 
   reloadInstalledSkills: async () => {
@@ -465,6 +755,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   selectSession: (id) => {
     set({ activeSessionId: id, nav: 'workspace', engine: 'local' });
+  },
+
+  renameLocalSession: (id, title) => {
+    const clean = title.trim();
+    if (!clean) return;
+    set((s) => ({
+      sessions: s.sessions.map((item) => (item.id === id ? { ...item, title: clean } : item)),
+    }));
+    get().persist();
   },
 
   deleteSession: (id) => {
@@ -506,7 +805,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const apiKey = s.customApiKey || s.auth.apiToken;
     const baseUrl = s.customApiBaseUrl || s.auth.apiBaseUrl || PRISM_FASTAPI_BASE;
     if (!apiKey) {
-      get().showToast('error', '请先点击左侧「登录棱创 AI」一键直连 3 折通道，或在设置中配置自定义 Key。');
+      get().showToast('error', '请先点击左下角「登录棱创 AI」一键直连 3 折通道，或在设置中配置自定义 Key。');
       return;
     }
 
@@ -520,6 +819,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         title: prompt.replace(/^\/[a-z0-9_-]+\s*/i, '').slice(0, 28) || '新任务',
         workdir: s.workdir,
         model: s.selectedModel,
+        source: 'local',
         messages: [],
         createdAt: Date.now(),
         updatedAt: Date.now(),
@@ -610,7 +910,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         toolTraces: res.toolTraces,
       });
 
-      // Notify if window is unfocused in background
       if (document.hidden) {
         let granted = await isPermissionGranted().catch(() => false);
         if (!granted) {

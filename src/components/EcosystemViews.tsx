@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Film,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Newspaper,
@@ -15,9 +16,10 @@ import {
   ShoppingBag,
   Sparkles,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import { nativeJson, tauriApi } from '../lib/tauri';
-import { PRISM_AI_BASE, useAppStore } from '../store/app-store';
+import { desktopAuthHeaders, PRISM_AI_BASE, useAppStore } from '../store/app-store';
 import type { ExternalCliStatus } from '../types/prism';
 
 interface MallProductItem {
@@ -456,20 +458,139 @@ export function PrismNewsView() {
   );
 }
 
-/* ── 3. AI 视频、应用商城 & 外部 CLI 协同 ────────────────────────────────── */
+interface VideoModelItem {
+  id: string;
+  displayName: string;
+  creditsPerVideo: number;
+  defaultResolution?: string;
+  defaultDuration?: number;
+}
+
+interface VideoHistoryItem {
+  id: string;
+  modelDisplayName: string;
+  prompt: string;
+  resolution: string;
+  duration: number;
+  videoUrl: string | null;
+  status: string;
+  createdAt: string;
+}
+
+interface ImageModelItem {
+  id: string;
+  displayName: string;
+  creditsPerImage: number;
+  defaultSize?: string;
+}
+
+interface ImageHistoryItem {
+  id: string;
+  modelDisplayName: string;
+  prompt: string;
+  size: string;
+  imageUrl: string;
+  status: string;
+  createdAt: string;
+}
+
+function resolvePrismMediaUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (/^https?:\/\//i.test(url)) return url;
+  if (url.startsWith('/ai/')) return `https://www.prism-ai.cn${url}`;
+  return `${PRISM_AI_BASE}${url.startsWith('/') ? '' : '/'}${url}`;
+}
+
+/* ── 3. AI 创意工坊（视频 / 生图）& 外部 CLI 协同 ──────────────────────────── */
 export function PrismStudioView() {
   const auth = useAppStore((s) => s.auth);
   const redeemTicket = useAppStore((s) => s.redeemTicket);
+  const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
   const setPendingPromptDraft = useAppStore((s) => s.setPendingPromptDraft);
   const setNav = useAppStore((s) => s.setNav);
   const setEngine = useAppStore((s) => s.setEngine);
   const showToast = useAppStore((s) => s.showToast);
 
+  const [tab, setTab] = useState<'videos' | 'images' | 'cli'>('videos');
+
+  // Video Studio state
+  const [videoModels, setVideoModels] = useState<VideoModelItem[]>([]);
+  const [videoModelId, setVideoModelId] = useState('');
+  const [videoPrompt, setVideoPrompt] = useState('');
+  const [videoHistory, setVideoHistory] = useState<VideoHistoryItem[]>([]);
+  const [loadingVideos, setLoadingVideos] = useState(false);
+  const [generatingVideo, setGeneratingVideo] = useState(false);
+
+  // Image Studio state
+  const [imageModels, setImageModels] = useState<ImageModelItem[]>([]);
+  const [imageModelId, setImageModelId] = useState('');
+  const [imagePrompt, setImagePrompt] = useState('');
+  const [imageHistory, setImageHistory] = useState<ImageHistoryItem[]>([]);
+  const [loadingImages, setLoadingImages] = useState(false);
+  const [generatingImage, setGeneratingImage] = useState(false);
+
+  // External CLI state
   const [clis, setClis] = useState<ExternalCliStatus[]>([]);
   const [loadingCli, setLoadingCli] = useState(false);
   const [bootstrapping, setBootstrapping] = useState<'claude' | 'codex' | null>(null);
   const [manualTicket, setManualTicket] = useState('');
   const [redeeming, setRedeeming] = useState(false);
+
+  const headers = desktopAuthHeaders(auth.desktopSessionToken);
+
+  const loadVideos = async () => {
+    setLoadingVideos(true);
+    try {
+      const [mRes, hRes] = await Promise.allSettled([
+        nativeJson<{ models?: VideoModelItem[] }>({
+          method: 'GET',
+          url: `${PRISM_AI_BASE}/api/video-studio/models`,
+          headers,
+        }),
+        nativeJson<{ items?: VideoHistoryItem[] }>({
+          method: 'GET',
+          url: `${PRISM_AI_BASE}/api/video-studio/history`,
+          headers,
+        }),
+      ]);
+      if (mRes.status === 'fulfilled' && Array.isArray(mRes.value.models)) {
+        setVideoModels(mRes.value.models);
+        if (!videoModelId && mRes.value.models[0]) setVideoModelId(mRes.value.models[0].id);
+      }
+      if (hRes.status === 'fulfilled' && Array.isArray(hRes.value.items)) {
+        setVideoHistory(hRes.value.items);
+      }
+    } finally {
+      setLoadingVideos(false);
+    }
+  };
+
+  const loadImages = async () => {
+    setLoadingImages(true);
+    try {
+      const [mRes, hRes] = await Promise.allSettled([
+        nativeJson<{ models?: ImageModelItem[] }>({
+          method: 'GET',
+          url: `${PRISM_AI_BASE}/api/image-studio/models`,
+          headers,
+        }),
+        nativeJson<{ items?: ImageHistoryItem[] }>({
+          method: 'GET',
+          url: `${PRISM_AI_BASE}/api/image-studio/history`,
+          headers,
+        }),
+      ]);
+      if (mRes.status === 'fulfilled' && Array.isArray(mRes.value.models)) {
+        setImageModels(mRes.value.models);
+        if (!imageModelId && mRes.value.models[0]) setImageModelId(mRes.value.models[0].id);
+      }
+      if (hRes.status === 'fulfilled' && Array.isArray(hRes.value.items)) {
+        setImageHistory(hRes.value.items);
+      }
+    } finally {
+      setLoadingImages(false);
+    }
+  };
 
   const detectClis = async () => {
     setLoadingCli(true);
@@ -484,8 +605,97 @@ export function PrismStudioView() {
   };
 
   useEffect(() => {
-    void detectClis();
-  }, []);
+    if (tab === 'videos') void loadVideos();
+    if (tab === 'images') void loadImages();
+    if (tab === 'cli') void detectClis();
+  }, [tab, auth.signedIn]);
+
+  const handleGenerateVideo = async () => {
+    if (!auth.signedIn) {
+      showToast('error', '请先登录棱创 AI 账号后再发起视频生成');
+      return;
+    }
+    if (!videoPrompt.trim()) return;
+    setGeneratingVideo(true);
+    try {
+      await nativeJson<Record<string, unknown>>({
+        method: 'POST',
+        url: `${PRISM_AI_BASE}/api/video-studio/generate`,
+        headers,
+        body: {
+          prompt: videoPrompt.trim(),
+          modelId: videoModelId || undefined,
+          mode: 't2v',
+        },
+        timeoutMs: 60_000,
+      });
+      setVideoPrompt('');
+      showToast('success', '视频任务已提交！稍后点击刷新即可查看成片');
+      void loadVideos();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '提交视频任务失败');
+    } finally {
+      setGeneratingVideo(false);
+    }
+  };
+
+  const handleDeleteVideo = async (id: string) => {
+    try {
+      await nativeJson<{ ok: boolean }>({
+        method: 'DELETE',
+        url: `${PRISM_AI_BASE}/api/video-studio/history`,
+        headers,
+        body: { id },
+      });
+      setVideoHistory((prev) => prev.filter((item) => item.id !== id));
+      showToast('info', '已删除该视频记录');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '删除失败');
+    }
+  };
+
+  const handleGenerateImage = async () => {
+    if (!auth.signedIn) {
+      showToast('error', '请先登录棱创 AI 账号后再发起生图');
+      return;
+    }
+    if (!imagePrompt.trim()) return;
+    setGeneratingImage(true);
+    try {
+      await nativeJson<Record<string, unknown>>({
+        method: 'POST',
+        url: `${PRISM_AI_BASE}/api/image-studio/generate`,
+        headers,
+        body: {
+          prompt: imagePrompt.trim(),
+          modelId: imageModelId || undefined,
+        },
+        timeoutMs: 90_000,
+      });
+      setImagePrompt('');
+      showToast('success', '图片已生成并同步到云端画廊');
+      void loadImages();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '生图失败');
+    } finally {
+      setGeneratingImage(false);
+    }
+  };
+
+  const handleDeleteImage = async (id: string) => {
+    try {
+      await nativeJson<{ ok: boolean }>({
+        method: 'DELETE',
+        url: `${PRISM_AI_BASE}/api/image-studio/history`,
+        headers,
+        body: { id },
+      });
+      setImageHistory((prev) => prev.filter((item) => item.id !== id));
+      showToast('info', '已删除该生图记录');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '删除失败');
+    }
+  };
 
   const handleBootstrap = async (tool: 'claude' | 'codex') => {
     if (!auth.signedIn || !auth.apiToken) {
@@ -526,167 +736,392 @@ export function PrismStudioView() {
   return (
     <div className="lc-main">
       <header className="lc-topbar" data-tauri-drag-region>
-        <div className="lc-topbar-title">AI 视频创作 · 外部 CLI 协同</div>
-        <button type="button" className="lc-btn" onClick={() => void detectClis()} disabled={loadingCli}>
-          <RefreshCw size={13} className={loadingCli ? 'spin' : undefined} />
-          重新检测本机 CLI
-        </button>
+        <div className="lc-topbar-title">AI 创意工坊（视频 / 生图）· 外部 CLI 协同</div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            className="lc-btn"
+            onClick={() => void openUrl(auth.ssoUrls.mediaUrl || `${PRISM_AI_BASE}/media`)}
+          >
+            完整网页工坊 <ArrowUpRight size={13} />
+          </button>
+          <button
+            type="button"
+            className="lc-btn"
+            onClick={() => void openUrl(`${PRISM_AI_BASE}/cases`)}
+          >
+            应用案例广场 <ArrowUpRight size={13} />
+          </button>
+        </div>
       </header>
 
       <div className="lc-page">
         <div className="lc-page-inner">
-          {/* Ecosystem portals */}
-          <div className="lc-grid-2">
-            <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 15 }}>
-                <Film size={16} />
-                Seedance AI 视频工坊 &amp; 棱视发现
-              </div>
-              <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.55, flex: 1 }}>
-                支持 Seedance 2.0 图生/文生视频，生成后可一键 7 频道归类发布到棱视发现广场。
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="lc-btn lc-btn-primary"
-                  onClick={() => void openUrl(auth.ssoUrls.mediaUrl || `${PRISM_AI_BASE}/media`)}
-                >
-                  打开视频工坊 <ArrowUpRight size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="lc-btn"
-                  onClick={() => {
-                    setPendingPromptDraft('/prism-video-publisher 帮我构思一段 10 秒科技感产品展示短视频分镜脚本，并准备发布到棱视发现：');
-                    setNav('workspace');
-                    setEngine('local');
-                  }}
-                >
-                  用 Agent 写分镜
-                </button>
-              </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <div className="lc-seg" role="tablist" aria-label="工坊与协同切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'videos'}
+                aria-pressed={tab === 'videos'}
+                onClick={() => setTab('videos')}
+              >
+                <Film size={13} />
+                AI 视频 ({videoHistory.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'images'}
+                aria-pressed={tab === 'images'}
+                onClick={() => setTab('images')}
+              >
+                <ImageIcon size={13} />
+                AI 生图 ({imageHistory.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'cli'}
+                aria-pressed={tab === 'cli'}
+                onClick={() => setTab('cli')}
+              >
+                <Terminal size={13} />
+                本机 CLI 协同 &amp; 票据
+              </button>
             </div>
-
-            <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 15 }}>
-                <Sparkles size={16} />
-                棱创应用商城 &amp; 云端工作台
-              </div>
-              <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.55, flex: 1 }}>
-                浏览社区全栈应用案例，或将你在本机电脑开发的项目一键推送到棱创云沙箱并发布公网变现。
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="lc-btn lc-btn-primary"
-                  onClick={() => void openUrl(auth.ssoUrls.workspaceUrl || `${PRISM_AI_BASE}/workspace`)}
-                >
-                  打开云端工作台 <ArrowUpRight size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="lc-btn"
-                  onClick={() => void openUrl(`${PRISM_AI_BASE}/cases`)}
-                >
-                  浏览应用商城
-                </button>
-              </div>
-            </div>
+            {tab === 'videos' && (
+              <button type="button" className="lc-btn" onClick={() => void loadVideos()} disabled={loadingVideos}>
+                <RefreshCw size={13} className={loadingVideos ? 'spin' : undefined} />
+                同步视频历史
+              </button>
+            )}
+            {tab === 'images' && (
+              <button type="button" className="lc-btn" onClick={() => void loadImages()} disabled={loadingImages}>
+                <RefreshCw size={13} className={loadingImages ? 'spin' : undefined} />
+                同步生图历史
+              </button>
+            )}
+            {tab === 'cli' && (
+              <button type="button" className="lc-btn" onClick={() => void detectClis()} disabled={loadingCli}>
+                <RefreshCw size={13} className={loadingCli ? 'spin' : undefined} />
+                重新检测本机 CLI
+              </button>
+            )}
           </div>
 
-          {/* External CLI collaboration */}
-          <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div>
-              <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
-                <Terminal size={16} />
-                本机外部 AI CLI 一键协同（Claude Code / Codex）
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
-                自动备份原有配置，并将棱创 3 折直连网关与多端共享记忆 MCP 写入本机 CLI，让多端工具共享同一套记忆与额度。
-              </div>
-            </div>
-
-            <div className="lc-grid-2">
-              {clis.map((cli) => (
-                <div
-                  key={cli.tool}
-                  style={{
-                    padding: 14,
-                    borderRadius: 11,
-                    border: '1px solid var(--line)',
-                    background: 'var(--canvas)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontWeight: 600, fontSize: 14 }}>{cli.label}</span>
-                    <span className="lc-badge" data-tone={cli.installed ? 'success' : undefined}>
-                      {cli.installed ? '已安装' : '未检测到命令'}
-                    </span>
+          {/* Tab 1: Native AI Video Studio */}
+          {tab === 'videos' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 7 }}>
+                    <Film size={16} />
+                    Seedance AI 文生视频（与网页工坊云端同步）
                   </div>
-                  <div style={{ fontSize: 11.5, color: 'var(--muted)', wordBreak: 'break-all' }}>
-                    配置文件：<code>{cli.configPath}</code>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <span className="lc-badge" data-tone={cli.gatewayConfigured ? 'success' : undefined}>
-                      {cli.gatewayConfigured ? '✓ 3折网关已接入' : '网关未接入'}
-                    </span>
-                    <span className="lc-badge" data-tone={cli.memoryMcpConfigured ? 'success' : undefined}>
-                      {cli.memoryMcpConfigured ? '✓ 共享记忆已挂载' : '共享记忆未挂载'}
-                    </span>
-                  </div>
-                  <div style={{ marginTop: 4 }}>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    {videoModels.length > 0 && (
+                      <select
+                        className="lc-select"
+                        style={{ width: 220 }}
+                        value={videoModelId}
+                        onChange={(e) => setVideoModelId(e.target.value)}
+                      >
+                        {videoModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.displayName} ({m.creditsPerVideo} 积分)
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <button
                       type="button"
-                      className={cli.gatewayConfigured && cli.memoryMcpConfigured ? 'lc-btn' : 'lc-btn lc-btn-primary'}
-                      style={{ width: '100%', justifyContent: 'center', fontSize: 12.5 }}
-                      disabled={bootstrapping === cli.tool}
-                      onClick={() => void handleBootstrap(cli.tool)}
+                      className="lc-btn"
+                      onClick={() => {
+                        setPendingPromptDraft('/prism-video-publisher 帮我构思一段 10 秒电影级产品展示短视频分镜提示词：');
+                        setNav('workspace');
+                        setEngine('local');
+                      }}
                     >
-                      {bootstrapping === cli.tool ? (
-                        <Loader2 size={13} className="spin" />
-                      ) : (
-                        <CheckCircle2 size={13} />
-                      )}
-                      {cli.gatewayConfigured && cli.memoryMcpConfigured
-                        ? '重新同步最新令牌'
-                        : '一键写入 3 折网关 + 共享记忆'}
+                      <Sparkles size={13} />
+                      让 Agent 写分镜
                     </button>
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
+                <textarea
+                  className="lc-input"
+                  rows={3}
+                  style={{ resize: 'none' }}
+                  placeholder="描述镜头运动、光影氛围、主体动作（支持中文或英文分镜词）…"
+                  value={videoPrompt}
+                  onChange={(e) => setVideoPrompt(e.target.value)}
+                />
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                    如需首帧图生视频或一键 7 频道发棱视发现，可点击右上角「完整网页工坊」。
+                  </span>
+                  {auth.signedIn ? (
+                    <button
+                      type="button"
+                      className="lc-btn lc-btn-primary"
+                      disabled={generatingVideo || !videoPrompt.trim()}
+                      onClick={() => void handleGenerateVideo()}
+                    >
+                      {generatingVideo ? <Loader2 size={13} className="spin" /> : <Film size={13} />}
+                      {generatingVideo ? '提交中…' : '立即生成视频'}
+                    </button>
+                  ) : (
+                    <button type="button" className="lc-btn lc-btn-primary" onClick={() => void openBrowserLogin()}>
+                      登录后生成
+                    </button>
+                  )}
+                </div>
+              </div>
 
-          {/* Manual SSO ticket fallback */}
-          <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontWeight: 600, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <KeyRound size={14} />
-              手动粘贴授权票据（Deep Link 备用通道）
+              {loadingVideos && videoHistory.length === 0 ? (
+                <div className="lc-card" style={{ textAlign: 'center', color: 'var(--muted)', padding: 32 }}>
+                  <Loader2 size={16} className="spin" /> 正在同步云端视频作品…
+                </div>
+              ) : videoHistory.length === 0 ? (
+                <div className="lc-card" style={{ textAlign: 'center', color: 'var(--muted)', padding: 32 }}>
+                  暂无云端视频作品记录，输入提示词即可生成。
+                </div>
+              ) : (
+                <div className="lc-grid-2">
+                  {videoHistory.map((item) => {
+                    const src = resolvePrismMediaUrl(item.videoUrl);
+                    return (
+                      <div key={item.id} className="lc-media-card">
+                        {src && item.status === 'ready' ? (
+                          <video className="lc-media-preview" src={src} controls preload="metadata" />
+                        ) : (
+                          <div className="lc-media-preview" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)', fontSize: 12.5 }}>
+                            {item.status === 'failed' ? '生成失败（已自动退还积分）' : `渲染状态：${item.status}`}
+                          </div>
+                        )}
+                        <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                            <span className="lc-badge" data-tone={item.status === 'ready' ? 'success' : 'accent'}>
+                              {item.modelDisplayName} · {item.resolution} · {item.duration}s
+                            </span>
+                            <button
+                              type="button"
+                              className="lc-icon-btn"
+                              title="删除作品"
+                              onClick={() => void handleDeleteVideo(item.id)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                          <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.5 }}>
+                            {item.prompt}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-              若浏览器未自动唤起 <code>lengchuang://</code> 协议，可在主站授权页复制一次性登录票据粘贴到下方完成登录。
+          )}
+
+          {/* Tab 2: Native AI Image Studio */}
+          {tab === 'images' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 7 }}>
+                    <ImageIcon size={16} />
+                    AI 创意生图（云端画廊实时同步）
+                  </div>
+                  {imageModels.length > 0 && (
+                    <select
+                      className="lc-select"
+                      style={{ width: 240 }}
+                      value={imageModelId}
+                      onChange={(e) => setImageModelId(e.target.value)}
+                    >
+                      {imageModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.displayName} ({m.creditsPerImage} 积分)
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <textarea
+                  className="lc-input"
+                  rows={3}
+                  style={{ resize: 'none' }}
+                  placeholder="描述画面构图、风格、主体与材质细节…"
+                  value={imagePrompt}
+                  onChange={(e) => setImagePrompt(e.target.value)}
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  {auth.signedIn ? (
+                    <button
+                      type="button"
+                      className="lc-btn lc-btn-primary"
+                      disabled={generatingImage || !imagePrompt.trim()}
+                      onClick={() => void handleGenerateImage()}
+                    >
+                      {generatingImage ? <Loader2 size={13} className="spin" /> : <ImageIcon size={13} />}
+                      {generatingImage ? '生图中…' : '立即生成图片'}
+                    </button>
+                  ) : (
+                    <button type="button" className="lc-btn lc-btn-primary" onClick={() => void openBrowserLogin()}>
+                      登录后生成
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {loadingImages && imageHistory.length === 0 ? (
+                <div className="lc-card" style={{ textAlign: 'center', color: 'var(--muted)', padding: 32 }}>
+                  <Loader2 size={16} className="spin" /> 正在同步云端生图画廊…
+                </div>
+              ) : imageHistory.length === 0 ? (
+                <div className="lc-card" style={{ textAlign: 'center', color: 'var(--muted)', padding: 32 }}>
+                  暂无生图历史记录。
+                </div>
+              ) : (
+                <div className="lc-grid-2">
+                  {imageHistory.map((item) => {
+                    const src = resolvePrismMediaUrl(item.imageUrl);
+                    return (
+                      <div key={item.id} className="lc-media-card">
+                        {src && (
+                          <img
+                            className="lc-media-preview"
+                            src={src}
+                            alt={item.prompt.slice(0, 60)}
+                            loading="lazy"
+                            onClick={() => void openUrl(src)}
+                            style={{ cursor: 'pointer' }}
+                          />
+                        )}
+                        <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                            <span className="lc-badge">
+                              {item.modelDisplayName} · {item.size}
+                            </span>
+                            <button
+                              type="button"
+                              className="lc-icon-btn"
+                              title="删除作品"
+                              onClick={() => void handleDeleteImage(item.id)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                          <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.5 }}>
+                            {item.prompt}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input
-                className="lc-input"
-                placeholder="粘贴一次性桌面端授权票据..."
-                value={manualTicket}
-                onChange={(e) => setManualTicket(e.target.value)}
-              />
-              <button
-                type="button"
-                className="lc-btn lc-btn-primary"
-                disabled={redeeming || !manualTicket.trim()}
-                onClick={() => void handleRedeemManual()}
-                style={{ flexShrink: 0 }}
-              >
-                {redeeming ? '校验中...' : '兑换登录'}
-              </button>
+          )}
+
+          {/* Tab 3: External CLI collaboration & Manual Ticket */}
+          {tab === 'cli' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+                    <Terminal size={16} />
+                    本机外部 AI CLI 一键协同（Claude Code / Codex）
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                    自动备份原有配置，并将棱创 3 折直连网关与多端共享记忆 MCP 写入本机 CLI，让多端工具共享同一套记忆与额度。
+                  </div>
+                </div>
+
+                <div className="lc-grid-2">
+                  {clis.map((cli) => (
+                    <div
+                      key={cli.tool}
+                      style={{
+                        padding: 14,
+                        borderRadius: 11,
+                        border: '1px solid var(--line)',
+                        background: 'var(--canvas)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontWeight: 600, fontSize: 14 }}>{cli.label}</span>
+                        <span className="lc-badge" data-tone={cli.installed ? 'success' : undefined}>
+                          {cli.installed ? '已安装' : '未检测到命令'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--muted)', wordBreak: 'break-all' }}>
+                        配置文件：<code>{cli.configPath}</code>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <span className="lc-badge" data-tone={cli.gatewayConfigured ? 'success' : undefined}>
+                          {cli.gatewayConfigured ? '✓ 3折网关已接入' : '网关未接入'}
+                        </span>
+                        <span className="lc-badge" data-tone={cli.memoryMcpConfigured ? 'success' : undefined}>
+                          {cli.memoryMcpConfigured ? '✓ 共享记忆已挂载' : '共享记忆未挂载'}
+                        </span>
+                      </div>
+                      <div style={{ marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className={cli.gatewayConfigured && cli.memoryMcpConfigured ? 'lc-btn' : 'lc-btn lc-btn-primary'}
+                          style={{ width: '100%', justifyContent: 'center', fontSize: 12.5 }}
+                          disabled={bootstrapping === cli.tool}
+                          onClick={() => void handleBootstrap(cli.tool)}
+                        >
+                          {bootstrapping === cli.tool ? (
+                            <Loader2 size={13} className="spin" />
+                          ) : (
+                            <CheckCircle2 size={13} />
+                          )}
+                          {cli.gatewayConfigured && cli.memoryMcpConfigured
+                            ? '重新同步最新令牌'
+                            : '一键写入 3 折网关 + 共享记忆'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontWeight: 600, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <KeyRound size={14} />
+                  手动粘贴授权票据（Deep Link 备用通道）
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  若浏览器未自动唤起 <code>lengchuang://</code> 协议，可在主站授权页复制一次性登录票据粘贴到下方完成登录。
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    className="lc-input"
+                    placeholder="粘贴一次性桌面端授权票据..."
+                    value={manualTicket}
+                    onChange={(e) => setManualTicket(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="lc-btn lc-btn-primary"
+                    disabled={redeeming || !manualTicket.trim()}
+                    onClick={() => void handleRedeemManual()}
+                    style={{ flexShrink: 0 }}
+                  >
+                    {redeeming ? '校验中...' : '兑换登录'}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

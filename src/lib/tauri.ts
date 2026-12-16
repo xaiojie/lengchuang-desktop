@@ -14,7 +14,7 @@ export interface HttpResponse {
 }
 
 export async function nativeHttp(params: {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   url: string;
   headers?: Record<string, string>;
   body?: unknown;
@@ -44,7 +44,7 @@ export async function nativeHttp(params: {
 }
 
 export async function nativeJson<T>(params: {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   url: string;
   headers?: Record<string, string>;
   body?: unknown;

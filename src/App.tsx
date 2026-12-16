@@ -8,6 +8,7 @@ import { CloudSandboxView } from './components/CloudSandboxView';
 import { RightDrawer } from './components/RightDrawer';
 import { SkillsHubView } from './components/SkillsHubView';
 import { PrismMallView, PrismNewsView, PrismStudioView } from './components/EcosystemViews';
+import { ProfileView } from './components/ProfileView';
 import { PushToCloudModal } from './components/PushToCloudModal';
 import { SettingsModal } from './components/SettingsModal';
 
@@ -81,6 +82,7 @@ export function App() {
     if (nav === 'mall') return <PrismMallView />;
     if (nav === 'news') return <PrismNewsView />;
     if (nav === 'studio') return <PrismStudioView />;
+    if (nav === 'profile') return <ProfileView />;
     return engine === 'cloud' ? <CloudSandboxView /> : <WorkspaceView />;
   };
 

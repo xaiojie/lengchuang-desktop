@@ -1015,3 +1015,258 @@ button:disabled {
     animation: none;
   }
 }
+
+/* ── Synced Sidebar Tree & Footer Account ──────────────────────────────── */
+.lc-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lc-tree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lc-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px;
+}
+
+.lc-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 4px;
+  border-radius: 6px;
+}
+
+.lc-tree-toggle:hover {
+  color: var(--ink);
+}
+
+.lc-tree-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--muted);
+}
+
+.lc-tree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lc-tree-empty {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.lc-session-row .lc-session-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.lc-row-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.lc-session-row:hover .lc-row-ops,
+.lc-session-row:focus-within .lc-row-ops {
+  opacity: 1;
+}
+
+.lc-subthreads {
+  margin-left: 18px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 4px;
+}
+
+.lc-subthread-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+
+.lc-subthread-btn:hover {
+  background: var(--tint);
+  color: var(--ink);
+}
+
+.lc-subthread-btn[data-active='true'] {
+  background: var(--action-soft);
+  color: var(--action);
+  font-weight: 600;
+}
+
+.lc-sidebar-bottom {
+  padding: 10px 10px 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface);
+}
+
+.lc-upgrade-bar {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--tint);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.lc-upgrade-bar:hover {
+  border-color: var(--action);
+  background: var(--action-soft);
+}
+
+.lc-account-foot-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lc-profile-trigger {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.lc-profile-trigger:hover {
+  background: var(--tint);
+}
+
+.lc-profile-trigger[data-active='true'] {
+  background: var(--action-soft);
+  border-color: color-mix(in oklab, var(--action) 35%, var(--line));
+}
+
+.lc-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.lc-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.lc-avatar-lg {
+  width: 48px;
+  height: 48px;
+  font-size: 18px;
+}
+
+/* ── Profile Stats & Editorial Tables ──────────────────────────────────── */
+.lc-stat-box {
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+}
+
+.lc-stat-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.lc-stat-value {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.lc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.lc-table th,
+.lc-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.lc-table th {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--tint);
+}
+
+.lc-table tr:last-child td {
+  border-bottom: none;
+}
+
+.lc-media-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.lc-media-preview {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: var(--tint);
+  object-fit: cover;
+  display: block;
+}

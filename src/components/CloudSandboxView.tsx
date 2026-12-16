@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Cloud, CloudUpload, ExternalLink, Laptop, Loader2, Plus, RefreshCw } from 'lucide-react';
-import { PRISM_AI_BASE, useAppStore } from '../store/app-store';
+import { desktopAuthHeaders, PRISM_AI_BASE, useAppStore } from '../store/app-store';
 import { nativeJson } from '../lib/tauri';
 import type { CloudProject } from '../types/prism';
 
@@ -11,56 +11,30 @@ export function CloudSandboxView() {
   const setShowPushModal = useAppStore((s) => s.setShowPushModal);
   const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
 
-  const [projects, setProjects] = useState<CloudProject[]>([]);
-  const [selected, setSelected] = useState<CloudProject | null>(null);
-  const [loading, setLoading] = useState(false);
+  const projects = useAppStore((s) => s.cloudProjects);
+  const selectedId = useAppStore((s) => s.selectedCloudProjectId);
+  const selectedThreadId = useAppStore((s) => s.selectedCloudThreadId);
+  const syncing = useAppStore((s) => s.syncingCloud);
+  const syncCloudWorkspace = useAppStore((s) => s.syncCloudWorkspace);
+  const openCloudProject = useAppStore((s) => s.openCloudProject);
+  const addCloudProject = useAppStore((s) => s.addCloudProject);
+
   const [creating, setCreating] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState('');
   const [frameKey, setFrameKey] = useState(0);
 
-  const authHeaders = auth.desktopSessionToken
-    ? {
-        Authorization: `Bearer ${auth.desktopSessionToken}`,
-        'X-LC-Desktop-Session': auth.desktopSessionToken,
-      }
-    : undefined;
-
-  const loadProjects = useCallback(async () => {
-    if (!auth.signedIn || !authHeaders) return;
-    setLoading(true);
-    setError('');
-    try {
-      const data = await nativeJson<{
-        projects?: Array<{ id: string; title?: string; updatedAt?: string; updated_at?: string; published?: boolean }>;
-      }>({
-        method: 'GET',
-        url: `${PRISM_AI_BASE}/api/projects`,
-        headers: authHeaders,
-      });
-      const list: CloudProject[] = (data.projects || []).map((p) => ({
-        id: p.id,
-        title: p.title || '未命名云端项目',
-        updatedAt: p.updatedAt || p.updated_at || '',
-        publishedUrl: p.published ? `${PRISM_AI_BASE}/p/${encodeURIComponent(p.id)}/` : null,
-        workspaceUrl: `${PRISM_AI_BASE}/workspace/${encodeURIComponent(p.id)}`,
-      }));
-      setProjects(list);
-      if (list.length > 0 && !selected) setSelected(list[0]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载云端项目失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [auth.signedIn, auth.desktopSessionToken]);
+  const selected = projects.find((p) => p.id === selectedId) ?? projects[0] ?? null;
 
   useEffect(() => {
-    void loadProjects();
-  }, [loadProjects]);
+    if (auth.signedIn && projects.length === 0) {
+      void syncCloudWorkspace();
+    }
+  }, [auth.signedIn, projects.length, syncCloudWorkspace]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prompt.trim() || !authHeaders || creating) return;
+    if (!prompt.trim() || !auth.desktopSessionToken || creating) return;
     setCreating(true);
     setError('');
     try {
@@ -71,7 +45,7 @@ export function CloudSandboxView() {
       }>({
         method: 'POST',
         url: `${PRISM_AI_BASE}/api/projects`,
-        headers: authHeaders,
+        headers: desktopAuthHeaders(auth.desktopSessionToken),
         body: { prompt: prompt.trim(), requestId: crypto.randomUUID() },
       });
       const id = res.project?.id || res.projectId || res.id;
@@ -82,8 +56,7 @@ export function CloudSandboxView() {
         updatedAt: res.project?.updatedAt || new Date().toISOString(),
         workspaceUrl: `${PRISM_AI_BASE}/workspace/${encodeURIComponent(id)}`,
       };
-      setProjects((prev) => [item, ...prev]);
-      setSelected(item);
+      addCloudProject(item);
       setPrompt('');
       setFrameKey((k) => k + 1);
     } catch (err) {
@@ -93,6 +66,12 @@ export function CloudSandboxView() {
     }
   };
 
+  const previewUrl = selected
+    ? selectedThreadId
+      ? `${selected.workspaceUrl}?t=${encodeURIComponent(selectedThreadId)}`
+      : selected.publishedUrl || selected.workspaceUrl
+    : '';
+
   return (
     <div className="lc-main">
       <header className="lc-topbar" data-tauri-drag-region>
@@ -101,7 +80,11 @@ export function CloudSandboxView() {
           棱创云沙箱（Cloud Sandbox · 实时预览）
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="lc-btn-accent" onClick={() => setShowPushModal(true)}>
+          <button
+            type="button"
+            className="lc-btn-accent"
+            onClick={() => setShowPushModal(true, selected?.id ?? null)}
+          >
             <CloudUpload size={14} aria-hidden="true" />
             推本地目录上云
           </button>
@@ -117,7 +100,7 @@ export function CloudSandboxView() {
           <div className="lc-card" style={{ maxWidth: 420, textAlign: 'center' }}>
             <h2 style={{ margin: '0 0 8px', fontSize: 16 }}>登录棱创 AI 连接云端沙箱</h2>
             <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--muted)' }}>
-              登录后可新建云端全栈项目、右侧实时预览，并将本地开发成果一键发布公网链接。
+              登录后自动同步网页版全部云端项目，支持实时预览与本机文件夹一键推云发布。
             </p>
             <button type="button" className="lc-btn-cta" onClick={() => void openBrowserLogin()}>
               一键免密登录
@@ -128,7 +111,7 @@ export function CloudSandboxView() {
         <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
           <div
             style={{
-              width: 288,
+              width: 276,
               borderRight: '1px solid var(--line)',
               background: 'var(--surface)',
               display: 'flex',
@@ -156,9 +139,9 @@ export function CloudSandboxView() {
             </form>
 
             <div style={{ padding: '8px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--line)', fontSize: 12, color: 'var(--muted)' }}>
-              <span>我的云端项目 ({projects.length})</span>
-              <button type="button" className="lc-icon-btn" aria-label="刷新" onClick={() => void loadProjects()}>
-                <RefreshCw size={12} className={loading ? 'spin' : ''} aria-hidden="true" />
+              <span>同步云端项目 ({projects.length})</span>
+              <button type="button" className="lc-icon-btn" aria-label="刷新" onClick={() => void syncCloudWorkspace()}>
+                <RefreshCw size={12} className={syncing ? 'spin' : ''} aria-hidden="true" />
               </button>
             </div>
 
@@ -172,7 +155,7 @@ export function CloudSandboxView() {
                   className="lc-popover-item"
                   data-selected={selected?.id === p.id ? 'true' : 'false'}
                   onClick={() => {
-                    setSelected(p);
+                    openCloudProject(p.id);
                     setFrameKey((k) => k + 1);
                   }}
                 >
@@ -190,9 +173,19 @@ export function CloudSandboxView() {
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
             {selected ? (
               <>
-                <div className="lc-topbar" style={{ height: 40, background: 'var(--tint)' }}>
-                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>预览：{selected.title}</span>
+                <div className="lc-topbar" style={{ height: 42, background: 'var(--tint)' }}>
+                  <span style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    预览：{selected.title}
+                  </span>
                   <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="lc-btn-ghost"
+                      style={{ minBlockSize: 26, fontSize: 11.5 }}
+                      onClick={() => setShowPushModal(true, selected.id)}
+                    >
+                      <CloudUpload size={12} aria-hidden="true" /> 推送本地到此项目
+                    </button>
                     <button type="button" className="lc-btn-ghost" style={{ minBlockSize: 26, fontSize: 11.5 }} onClick={() => setFrameKey((k) => k + 1)}>
                       <RefreshCw size={12} aria-hidden="true" /> 刷新
                     </button>
@@ -201,15 +194,15 @@ export function CloudSandboxView() {
                         公网链接 <ExternalLink size={12} aria-hidden="true" />
                       </button>
                     )}
-                    <button type="button" className="lc-btn-ghost" style={{ minBlockSize: 26, fontSize: 11.5 }} onClick={() => void openUrl(selected.workspaceUrl)}>
+                    <button type="button" className="lc-btn-ghost" style={{ minBlockSize: 26, fontSize: 11.5 }} onClick={() => void openUrl(previewUrl)}>
                       浏览器打开 <ExternalLink size={12} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
                 <iframe
-                  key={`${selected.id}-${frameKey}`}
+                  key={`${selected.id}-${selectedThreadId || ''}-${frameKey}`}
                   title={`云沙箱预览 - ${selected.title}`}
-                  src={selected.publishedUrl || selected.workspaceUrl}
+                  src={previewUrl}
                   style={{ flex: 1, width: '100%', border: 'none', background: 'var(--canvas)' }}
                 />
               </>

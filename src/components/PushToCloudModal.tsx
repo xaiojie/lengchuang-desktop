@@ -2,15 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { CheckCircle2, CloudUpload, ExternalLink, FolderOpen, Loader2, X } from 'lucide-react';
-import { PRISM_AI_BASE, useAppStore } from '../store/app-store';
-import { nativeJson, tauriApi } from '../lib/tauri';
-import type { CloudProject } from '../types/prism';
+import { useAppStore } from '../store/app-store';
+import { tauriApi } from '../lib/tauri';
 
 export function PushToCloudModal() {
   const show = useAppStore((s) => s.showPushModal);
+  const targetProjectId = useAppStore((s) => s.pushTargetProjectId);
   const setShow = useAppStore((s) => s.setShowPushModal);
   const auth = useAppStore((s) => s.auth);
   const workdir = useAppStore((s) => s.workdir);
+  const projects = useAppStore((s) => s.cloudProjects);
+  const syncCloudWorkspace = useAppStore((s) => s.syncCloudWorkspace);
   const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -18,7 +20,6 @@ export function PushToCloudModal() {
   const [title, setTitle] = useState('');
   const [existingId, setExistingId] = useState('');
   const [autoPublish, setAutoPublish] = useState(true);
-  const [projects, setProjects] = useState<CloudProject[]>([]);
   const [pushing, setPushing] = useState(false);
   const [result, setResult] = useState<{
     success: boolean;
@@ -36,33 +37,16 @@ export function PushToCloudModal() {
       setDirPath(workdir);
       const base = workdir.split(/[/\\]/).filter(Boolean).pop() || '桌面端项目';
       setTitle(base);
+      setExistingId(targetProjectId || '');
       setResult(null);
       if (!el.open) el.showModal();
-      if (auth.signedIn && auth.desktopSessionToken) {
-        nativeJson<{ projects?: Array<{ id: string; title?: string; updatedAt?: string }> }>({
-          method: 'GET',
-          url: `${PRISM_AI_BASE}/api/projects`,
-          headers: {
-            Authorization: `Bearer ${auth.desktopSessionToken}`,
-            'X-LC-Desktop-Session': auth.desktopSessionToken,
-          },
-        })
-          .then((d) =>
-            setProjects(
-              (d.projects || []).map((p) => ({
-                id: p.id,
-                title: p.title || '未命名',
-                updatedAt: p.updatedAt || '',
-                workspaceUrl: `${PRISM_AI_BASE}/workspace/${p.id}`,
-              }))
-            )
-          )
-          .catch(() => setProjects([]));
+      if (auth.signedIn && projects.length === 0) {
+        void syncCloudWorkspace();
       }
     } else if (el.open) {
       el.close();
     }
-  }, [show, workdir, auth.signedIn, auth.desktopSessionToken]);
+  }, [show, workdir, targetProjectId, auth.signedIn, projects.length, syncCloudWorkspace]);
 
   const handlePickDir = async () => {
     const picked = await open({ directory: true, multiple: false, defaultPath: dirPath || undefined });
@@ -86,6 +70,9 @@ export function PushToCloudModal() {
         autoPublish,
       });
       setResult(res);
+      if (res.success) {
+        void syncCloudWorkspace();
+      }
     } catch (err) {
       setResult({ success: false, error: err instanceof Error ? err.message : '推送失败' });
     } finally {
