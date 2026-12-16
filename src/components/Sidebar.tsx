@@ -81,7 +81,7 @@ export function Sidebar() {
   const openCloudProject = useAppStore((s) => s.openCloudProject);
   const setShowPushModal = useAppStore((s) => s.setShowPushModal);
 
-  const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
+  const setShowAuthModal = useAppStore((s) => s.setShowAuthModal);
   const refreshAuth = useAppStore((s) => s.refreshAuth);
   const syncLiveModels = useAppStore((s) => s.syncLiveModels);
   const connectMemoryMcp = useAppStore((s) => s.connectMemoryMcp);
@@ -520,10 +520,10 @@ export function Sidebar() {
               type="button"
               className="lc-btn-cta"
               style={{ width: '100%' }}
-              onClick={() => void openBrowserLogin()}
+              onClick={() => setShowAuthModal(true)}
             >
               <LogIn size={14} aria-hidden="true" />
-              登录棱创 AI
+              登录 / 注册棱创 AI
             </button>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <button

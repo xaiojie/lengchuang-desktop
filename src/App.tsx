@@ -12,6 +12,7 @@ import { PrismMallView, PrismNewsView, PrismStudioView } from './components/Ecos
 import { ProfileView } from './components/ProfileView';
 import { PushToCloudModal } from './components/PushToCloudModal';
 import { SettingsModal } from './components/SettingsModal';
+import { AuthModal } from './components/AuthModal';
 
 export function App() {
   const bootstrap = useAppStore((s) => s.bootstrap);
@@ -121,6 +122,7 @@ export function App() {
 
       <PushToCloudModal />
       <SettingsModal />
+      <AuthModal />
 
       {toast && (
         <div className="lc-toast" data-kind={toast.kind} role="status" aria-live="polite">

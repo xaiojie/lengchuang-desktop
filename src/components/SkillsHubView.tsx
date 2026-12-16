@@ -48,7 +48,7 @@ export function SkillsHubView() {
   const mcpTools = useAppStore((s) => s.mcpTools);
   const mcpError = useAppStore((s) => s.mcpError);
   const connectMemoryMcp = useAppStore((s) => s.connectMemoryMcp);
-  const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
+  const setShowAuthModal = useAppStore((s) => s.setShowAuthModal);
   const showToast = useAppStore((s) => s.showToast);
 
   const [tab, setTab] = useState<HubTab>('installed');
@@ -446,7 +446,7 @@ export function SkillsHubView() {
               {!auth.signedIn && (
                 <div className="lc-error-box" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span>发布到云端广场需要先登录棱创 AI 账号。</span>
-                  <button type="button" className="lc-btn lc-btn-primary" onClick={() => void openBrowserLogin()}>
+                  <button type="button" className="lc-btn lc-btn-primary" onClick={() => setShowAuthModal(true)}>
                     去登录
                   </button>
                 </div>

@@ -13,7 +13,7 @@ export function PushToCloudModal() {
   const workdir = useAppStore((s) => s.workdir);
   const projects = useAppStore((s) => s.cloudProjects);
   const syncCloudWorkspace = useAppStore((s) => s.syncCloudWorkspace);
-  const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
+  const setShowAuthModal = useAppStore((s) => s.setShowAuthModal);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [dirPath, setDirPath] = useState(workdir);
@@ -98,8 +98,15 @@ export function PushToCloudModal() {
             <div style={{ fontSize: 13, color: 'var(--muted)' }}>
               请先免密登录棱创 AI 账号后再将本机项目同步至云端沙箱。
             </div>
-            <button type="button" className="lc-btn-cta" onClick={() => void openBrowserLogin()}>
-              前往浏览器一键登录
+            <button
+              type="button"
+              className="lc-btn-cta"
+              onClick={() => {
+                setShow(false);
+                setShowAuthModal(true);
+              }}
+            >
+              登录 / 注册棱创 AI
             </button>
           </div>
         ) : (

@@ -129,7 +129,7 @@ export function WorkspaceView() {
   const rightDrawerOpen = useAppStore((s) => s.rightDrawerOpen);
   const setRightDrawerOpen = useAppStore((s) => s.setRightDrawerOpen);
   const setShowPushModal = useAppStore((s) => s.setShowPushModal);
-  const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
+  const setShowAuthModal = useAppStore((s) => s.setShowAuthModal);
   const pendingPromptDraft = useAppStore((s) => s.pendingPromptDraft);
   const setPendingPromptDraft = useAppStore((s) => s.setPendingPromptDraft);
 
@@ -260,9 +260,9 @@ export function WorkspaceView() {
                 <button
                   type="button"
                   className="lc-btn-cta"
-                  onClick={() => void openBrowserLogin()}
+                  onClick={() => setShowAuthModal(true)}
                 >
-                  前往浏览器一键登录
+                  登录 / 注册棱创 AI
                 </button>
               </div>
             )}

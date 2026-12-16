@@ -140,7 +140,14 @@ pub async fn http_request(args: HttpRequestArgs) -> Result<HttpResponseResult, S
     let mut resp_headers = HashMap::new();
     for (k, v) in resp.headers() {
         if let Ok(s) = v.to_str() {
-            resp_headers.insert(k.as_str().to_lowercase(), s.to_string());
+            let key = k.as_str().to_lowercase();
+            resp_headers
+                .entry(key)
+                .and_modify(|existing: &mut String| {
+                    existing.push('\n');
+                    existing.push_str(s);
+                })
+                .or_insert_with(|| s.to_string());
         }
     }
     let body = resp.text().await.unwrap_or_default();

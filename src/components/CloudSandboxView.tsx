@@ -134,7 +134,7 @@ export function CloudSandboxView() {
   const workdir = useAppStore((s) => s.workdir);
   const setEngine = useAppStore((s) => s.setEngine);
   const setShowPushModal = useAppStore((s) => s.setShowPushModal);
-  const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
+  const setShowAuthModal = useAppStore((s) => s.setShowAuthModal);
   const linkWorkdirToCloudProject = useAppStore((s) => s.linkWorkdirToCloudProject);
   const showToast = useAppStore((s) => s.showToast);
 
@@ -638,8 +638,8 @@ export function CloudSandboxView() {
             <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--muted)' }}>
               登录后可直接在桌面端与云端项目对话、实时预览效果，或一键拉取到本地电脑文件夹继续开发。
             </p>
-            <button type="button" className="lc-btn-cta" onClick={() => void openBrowserLogin()}>
-              一键免密登录
+            <button type="button" className="lc-btn-cta" onClick={() => setShowAuthModal(true)}>
+              登录 / 注册棱创 AI
             </button>
           </div>
         </div>
@@ -794,42 +794,44 @@ export function CloudSandboxView() {
           <div style={{ flex: 1, minWidth: 280, display: 'flex', flexDirection: 'column', background: 'var(--surface)', position: 'relative' }}>
             <div
               style={{
-                height: 40,
-                padding: '0 12px',
+                height: 42,
+                padding: '0 10px',
                 borderBottom: '1px solid var(--line)',
                 background: 'var(--tint)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: 8,
+                gap: 6,
+                overflowX: 'auto',
               }}
             >
-              <div className="lc-seg">
+              <div className="lc-seg" style={{ flexShrink: 0 }}>
                 <button
                   type="button"
                   aria-pressed={rightTab === 'preview'}
                   onClick={() => setRightTab('preview')}
-                  style={{ fontSize: 11.5, padding: '3px 9px' }}
+                  style={{ fontSize: 11.5, padding: '3px 8px', whiteSpace: 'nowrap' }}
                 >
                   <Eye size={12} />
-                  实时预览
+                  预览
                 </button>
                 <button
                   type="button"
                   aria-pressed={rightTab === 'files'}
                   onClick={() => setRightTab('files')}
-                  style={{ fontSize: 11.5, padding: '3px 9px' }}
+                  style={{ fontSize: 11.5, padding: '3px 8px', whiteSpace: 'nowrap' }}
                 >
                   <Code2 size={12} />
-                  云端文件
+                  文件
                 </button>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
                 <button
                   type="button"
-                  className="lc-btn"
-                  style={{ minBlockSize: 26, fontSize: 11.5, padding: '0 8px' }}
+                  className="lc-icon-btn"
+                  title={rightTab === 'preview' ? '刷新预览' : '刷新文件树'}
+                  aria-label="刷新"
                   onClick={() => {
                     if (rightTab === 'preview') {
                       void loadPreviewAndVersion();
@@ -839,14 +841,13 @@ export function CloudSandboxView() {
                     }
                   }}
                 >
-                  <RefreshCw size={11} className={loadingPreview || loadingFiles ? 'spin' : undefined} />
-                  刷新
+                  <RefreshCw size={13} className={loadingPreview || loadingFiles ? 'spin' : undefined} />
                 </button>
                 {headVersionId && (
                   <button
                     type="button"
                     className="lc-btn-accent"
-                    style={{ minBlockSize: 26, fontSize: 11.5, padding: '0 9px' }}
+                    style={{ minBlockSize: 26, fontSize: 11.5, padding: '0 9px', whiteSpace: 'nowrap' }}
                     disabled={publishing}
                     onClick={() => void handlePublishCloud()}
                   >
@@ -858,10 +859,12 @@ export function CloudSandboxView() {
                   <button
                     type="button"
                     className="lc-btn"
-                    style={{ minBlockSize: 26, fontSize: 11.5, padding: '0 8px' }}
+                    style={{ minBlockSize: 26, fontSize: 11.5, padding: '0 8px', whiteSpace: 'nowrap' }}
+                    title="在系统浏览器中打开公网链接"
                     onClick={() => void openUrl(publishedUrl)}
                   >
-                    浏览器打开 <ExternalLink size={11} />
+                    <ExternalLink size={11} />
+                    打开
                   </button>
                 )}
               </div>

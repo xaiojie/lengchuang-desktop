@@ -57,6 +57,7 @@ interface PersistedState {
   customApiKey: string;
   disabledSkillSlugs: string[];
   sessions: ChatSession[];
+  sessionsByAccount?: Record<string, ChatSession[]>;
   linkedCloudProjects?: Record<string, { projectId: string; title: string }>;
 }
 
@@ -75,6 +76,7 @@ interface AppStoreState {
   theme: ThemeMode;
   rightDrawerOpen: boolean;
   showSettings: boolean;
+  showAuthModal: boolean;
   showPushModal: boolean;
   pushTargetProjectId: string | null;
 
@@ -87,6 +89,7 @@ interface AppStoreState {
   workdir: string;
   linkedCloudProjects: Record<string, { projectId: string; title: string }>;
   sessions: ChatSession[];
+  sessionsByAccount: Record<string, ChatSession[]>;
   activeSessionId: string | null;
   pendingPromptDraft: string;
 
@@ -121,6 +124,7 @@ interface AppStoreState {
   setTheme: (theme: ThemeMode) => void;
   setRightDrawerOpen: (open: boolean) => void;
   setShowSettings: (open: boolean) => void;
+  setShowAuthModal: (open: boolean) => void;
   setShowPushModal: (open: boolean, targetProjectId?: string | null) => void;
   setSelectedModel: (modelId: string) => void;
   setWorkdir: (dir: string) => void;
@@ -132,6 +136,14 @@ interface AppStoreState {
   clearToast: () => void;
 
   openBrowserLogin: () => Promise<void>;
+  loginWithPassword: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  registerWithEmail: (args: {
+    email: string;
+    password: string;
+    emailCode?: string;
+    captchaToken?: string;
+    captchaCode?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   redeemTicket: (ticket: string) => Promise<boolean>;
   refreshAuth: () => Promise<void>;
   logout: () => void;
@@ -183,6 +195,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   theme: 'light',
   rightDrawerOpen: false,
   showSettings: false,
+  showAuthModal: false,
   showPushModal: false,
   pushTargetProjectId: null,
 
@@ -195,6 +208,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   workdir: '',
   linkedCloudProjects: {},
   sessions: [],
+  sessionsByAccount: {},
   activeSessionId: null,
   pendingPromptDraft: '',
 
@@ -231,6 +245,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   persist: () => {
     const s = get();
+    const localSessions = s.sessions.filter((item) => item.source !== 'cloud').slice(0, 40);
+    const nextByAccount = { ...s.sessionsByAccount };
+    if (s.auth.signedIn && s.auth.account?.id) {
+      nextByAccount[s.auth.account.id] = localSessions;
+    }
     const payload: PersistedState = {
       auth: s.auth,
       theme: s.theme,
@@ -240,8 +259,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       customApiKey: s.customApiKey,
       disabledSkillSlugs: s.disabledSkillSlugs,
       linkedCloudProjects: s.linkedCloudProjects,
-      // Persist local sessions only; cloud sessions always sync fresh from server
-      sessions: s.sessions.filter((item) => item.source !== 'cloud').slice(0, 40),
+      sessions: s.auth.signedIn ? localSessions : [],
+      sessionsByAccount: nextByAccount,
     };
     void tauriApi.stateSave(JSON.stringify(payload)).catch(() => {});
   },
@@ -277,19 +296,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ? defaultDir
         : rawLoadedDir;
 
+    const sessionsByAccount = loaded.sessionsByAccount || {};
+    const restoredSessions =
+      auth.signedIn && auth.account?.id
+        ? (sessionsByAccount[auth.account.id] ?? (Array.isArray(loaded.sessions) ? loaded.sessions : [])).map(
+            (item) => ({ ...item, source: item.source || 'local' })
+          )
+        : [];
+
     set({
       initialized: true,
       auth,
       theme: loaded.theme || 'light',
       workdir: resolvedWorkdir,
-      linkedCloudProjects: loaded.linkedCloudProjects || {},
+      linkedCloudProjects: auth.signedIn ? loaded.linkedCloudProjects || {} : {},
       selectedModel: loaded.selectedModel || 'claude-sonnet-4-6',
       customApiBaseUrl: loaded.customApiBaseUrl || '',
       customApiKey: loaded.customApiKey || '',
       disabledSkillSlugs: Array.isArray(loaded.disabledSkillSlugs) ? loaded.disabledSkillSlugs : [],
-      sessions: Array.isArray(loaded.sessions)
-        ? loaded.sessions.map((item) => ({ ...item, source: item.source || 'local' }))
-        : [],
+      sessions: restoredSessions,
+      sessionsByAccount,
     });
 
     await get().reloadInstalledSkills();
@@ -323,6 +349,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   setRightDrawerOpen: (rightDrawerOpen) => set({ rightDrawerOpen }),
   setShowSettings: (showSettings) => set({ showSettings }),
+  setShowAuthModal: (showAuthModal) => set({ showAuthModal }),
   setShowPushModal: (showPushModal, targetProjectId) =>
     set({
       showPushModal,
@@ -367,6 +394,85 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await openUrl(`${PRISM_AI_BASE}/desktop-auth`);
   },
 
+  loginWithPassword: async (email: string, password: string) => {
+    try {
+      const { nativeHttp } = await import('../lib/tauri');
+      const res = await nativeHttp({
+        method: 'POST',
+        url: `${PRISM_AI_BASE}/api/auth/login`,
+        body: { email, password },
+      });
+      if (!res.ok) {
+        let msg = `登录失败 (HTTP ${res.status})`;
+        try {
+          const parsed = JSON.parse(res.body) as { error?: string };
+          if (parsed.error) msg = parsed.error;
+        } catch {
+          // ignore
+        }
+        return { ok: false, error: msg };
+      }
+      const rawCookie = res.headers['set-cookie'] || '';
+      const cookieMatch = rawCookie.match(/(?:__Host-)?lengchuang=([a-f0-9]{64})/i);
+      if (!cookieMatch) {
+        return { ok: false, error: '服务端未返回会话凭证，请改用浏览器一键授权登录' };
+      }
+      const cookiePair = cookieMatch[0];
+      const issued = await nativeJson<{ ticket?: string }>({
+        method: 'POST',
+        url: `${PRISM_AI_BASE}/api/ecosystem/desktop-auth`,
+        headers: { Cookie: cookiePair },
+        body: { action: 'issue' },
+      });
+      if (!issued.ticket) {
+        return { ok: false, error: '签发桌面端授权票据失败' };
+      }
+      const ok = await get().redeemTicket(issued.ticket);
+      return ok ? { ok: true } : { ok: false, error: '兑换登录凭证失败' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '网络异常，请重试' };
+    }
+  },
+
+  registerWithEmail: async (args) => {
+    try {
+      const { nativeHttp } = await import('../lib/tauri');
+      const res = await nativeHttp({
+        method: 'POST',
+        url: `${PRISM_AI_BASE}/api/auth/register`,
+        body: args,
+      });
+      if (!res.ok) {
+        let msg = `注册失败 (HTTP ${res.status})`;
+        try {
+          const parsed = JSON.parse(res.body) as { error?: string };
+          if (parsed.error) msg = parsed.error;
+        } catch {
+          // ignore
+        }
+        return { ok: false, error: msg };
+      }
+      const rawCookie = res.headers['set-cookie'] || '';
+      const cookieMatch = rawCookie.match(/(?:__Host-)?lengchuang=([a-f0-9]{64})/i);
+      if (!cookieMatch) {
+        return { ok: false, error: '注册成功但未返回会话凭证，请直接用该账号密码登录' };
+      }
+      const issued = await nativeJson<{ ticket?: string }>({
+        method: 'POST',
+        url: `${PRISM_AI_BASE}/api/ecosystem/desktop-auth`,
+        headers: { Cookie: cookieMatch[0] },
+        body: { action: 'issue' },
+      });
+      if (!issued.ticket) {
+        return { ok: false, error: '注册成功，请点击登录完成同步' };
+      }
+      const ok = await get().redeemTicket(issued.ticket);
+      return ok ? { ok: true } : { ok: false, error: '兑换登录凭证失败' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '网络异常，请重试' };
+    }
+  },
+
   redeemTicket: async (ticket: string) => {
     const clean = ticket.trim();
     if (!clean) return false;
@@ -406,7 +512,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         updatedAt: Date.now(),
       };
 
-      set({ auth: nextAuth });
+      const restoredForAccount =
+        data.account?.id && get().sessionsByAccount[data.account.id]
+          ? get().sessionsByAccount[data.account.id]
+          : [];
+
+      set({
+        auth: nextAuth,
+        showAuthModal: false,
+        sessions: restoredForAccount,
+        activeSessionId: null,
+      });
       get().persist();
       get().showToast(
         'success',
@@ -468,22 +584,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   logout: () => {
     memoryMcpClient.disconnect();
-    set((s) => ({
-      auth: EMPTY_AUTH,
-      mcpConnected: false,
-      mcpTools: [],
-      mcpError: null,
-      cloudChats: [],
-      cloudProjects: [],
-      projectThreads: {},
-      selectedCloudProjectId: null,
-      selectedCloudThreadId: null,
-      sessions: s.sessions.filter((item) => item.source !== 'cloud'),
-      activeSessionId:
-        s.sessions.find((item) => item.id === s.activeSessionId)?.source === 'cloud'
-          ? null
-          : s.activeSessionId,
-    }));
+    set((s) => {
+      const nextByAccount = { ...s.sessionsByAccount };
+      if (s.auth.account?.id) {
+        nextByAccount[s.auth.account.id] = s.sessions.filter((item) => item.source !== 'cloud').slice(0, 40);
+      }
+      return {
+        auth: EMPTY_AUTH,
+        mcpConnected: false,
+        mcpTools: [],
+        mcpError: null,
+        cloudChats: [],
+        cloudProjects: [],
+        projectThreads: {},
+        selectedCloudProjectId: null,
+        selectedCloudThreadId: null,
+        linkedCloudProjects: {},
+        sessions: [],
+        sessionsByAccount: nextByAccount,
+        activeSessionId: null,
+        nav: 'workspace',
+        engine: 'local',
+      };
+    });
     get().persist();
     get().showToast('info', '已退出棱创 AI 账号');
   },

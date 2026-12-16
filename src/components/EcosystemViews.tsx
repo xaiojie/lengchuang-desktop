@@ -874,7 +874,7 @@ interface ImageHistoryItem {
 export function PrismStudioView() {
   const auth = useAppStore((s) => s.auth);
   const redeemTicket = useAppStore((s) => s.redeemTicket);
-  const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
+  const setShowAuthModal = useAppStore((s) => s.setShowAuthModal);
   const setPendingPromptDraft = useAppStore((s) => s.setPendingPromptDraft);
   const setNav = useAppStore((s) => s.setNav);
   const setEngine = useAppStore((s) => s.setEngine);
@@ -1243,7 +1243,7 @@ export function PrismStudioView() {
                       {generatingVideo ? '提交中…' : '立即生成视频'}
                     </button>
                   ) : (
-                    <button type="button" className="lc-btn lc-btn-primary" onClick={() => void openBrowserLogin()}>
+                    <button type="button" className="lc-btn lc-btn-primary" onClick={() => setShowAuthModal(true)}>
                       登录后生成
                     </button>
                   )}
@@ -1344,7 +1344,7 @@ export function PrismStudioView() {
                       {generatingImage ? '生图中…' : '立即生成图片'}
                     </button>
                   ) : (
-                    <button type="button" className="lc-btn lc-btn-primary" onClick={() => void openBrowserLogin()}>
+                    <button type="button" className="lc-btn lc-btn-primary" onClick={() => setShowAuthModal(true)}>
                       登录后生成
                     </button>
                   )}

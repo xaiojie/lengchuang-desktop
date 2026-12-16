@@ -162,7 +162,7 @@ function resolveAvatarUrl(raw: string | null | undefined): string | null {
 export function ProfileView() {
   const auth = useAppStore((s) => s.auth);
   const cloudProjects = useAppStore((s) => s.cloudProjects);
-  const openBrowserLogin = useAppStore((s) => s.openBrowserLogin);
+  const setShowAuthModal = useAppStore((s) => s.setShowAuthModal);
   const refreshAuth = useAppStore((s) => s.refreshAuth);
   const updateAccountLocal = useAppStore((s) => s.updateAccountLocal);
   const logout = useAppStore((s) => s.logout);
@@ -401,8 +401,8 @@ export function ProfileView() {
               <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)', maxWidth: 420 }}>
                 登录后自动同步网页版历史对话、云端项目、积分钱包与流水、模型用量、3 折网关令牌及多端共享记忆。
               </p>
-              <button type="button" className="lc-btn-cta" onClick={() => void openBrowserLogin()}>
-                前往浏览器一键免密登录
+              <button type="button" className="lc-btn-cta" onClick={() => setShowAuthModal(true)}>
+                立即登录 / 注册
               </button>
             </div>
           </div>
