@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { open } from '@tauri-apps/plugin-dialog';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   ArrowUp,
   Check,
@@ -313,7 +314,35 @@ export function WorkspaceView() {
                     </div>
                   ) : msg.content ? (
                     <div className="lc-md">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          a: ({ href, children }) => (
+                            <a
+                              href={href || '#'}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const raw = (href || '').trim();
+                                if (!raw || raw === '#') return;
+                                const resolved = /^https?:\/\//i.test(raw)
+                                  ? raw
+                                  : raw.startsWith('/ai/')
+                                    ? `https://www.prism-ai.cn${raw}`
+                                    : raw.startsWith('/')
+                                      ? `https://www.prism-ai.cn/ai${raw}`
+                                      : raw;
+                                void openUrl(resolved);
+                              }}
+                              style={{ color: 'var(--action)', textDecoration: 'underline', cursor: 'pointer' }}
+                            >
+                              {children}
+                            </a>
+                          ),
+                        }}
+                      >
+                        {msg.content}
+                      </ReactMarkdown>
                     </div>
                   ) : isStreaming ? (
                     <div style={{ fontSize: 13, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6 }}>

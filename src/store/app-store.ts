@@ -580,7 +580,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             title: p.title || '未命名项目',
             updatedAt: p.updatedAt || p.updated_at || '',
             appKind: p.appKind,
-            publishedUrl: p.published ? `${PRISM_AI_BASE}/p/${encodeURIComponent(p.id)}/` : null,
+            publishedUrl: p.published ? `${PRISM_AI_BASE}/p/${encodeURIComponent(p.id)}` : null,
             workspaceUrl: `${PRISM_AI_BASE}/workspace/${encodeURIComponent(p.id)}`,
             threads: p.threads,
           };

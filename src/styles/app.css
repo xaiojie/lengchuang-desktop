@@ -1656,3 +1656,49 @@ html[data-theme='dark'] .lc-news-lead {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ── Resizable Split Handle & Cloud File Tree ──────────────────────────── */
+.lc-split-handle {
+  width: 6px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--line);
+  position: relative;
+  transition: background 0.12s ease;
+}
+
+.lc-split-handle:hover,
+.lc-split-handle[data-dragging='true'] {
+  background: color-mix(in oklab, var(--action) 28%, transparent);
+  border-left-color: var(--action);
+}
+
+.lc-file-tree-row {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+
+.lc-file-tree-row:hover {
+  background: var(--tint);
+}
+
+.lc-file-tree-row[data-selected='true'] {
+  background: var(--action-soft);
+  color: var(--action);
+  font-weight: 600;
+}
+
+.lc-file-tree-dir {
+  font-weight: 500;
+  color: var(--ink);
+}

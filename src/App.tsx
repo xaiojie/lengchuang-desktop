@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { X } from 'lucide-react';
 import { useAppStore } from './store/app-store';
 import { Sidebar } from './components/Sidebar';
@@ -57,6 +58,30 @@ export function App() {
       unlistenNewChat?.();
     };
   }, [redeemTicket, newSession]);
+
+  // Global safety net: NEVER allow stray <a> clicks to navigate the Tauri WebView away from the app
+  useEffect(() => {
+    const onGlobalLinkClick = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const anchor = (e.target as HTMLElement | null)?.closest('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const raw = anchor.getAttribute('href')?.trim() || '';
+      if (!raw || raw.startsWith('#')) return;
+      e.preventDefault();
+      const targetUrl = /^https?:\/\//i.test(raw)
+        ? raw
+        : raw.startsWith('/ai/')
+          ? `https://www.prism-ai.cn${raw}`
+          : raw.startsWith('/')
+            ? `https://www.prism-ai.cn/ai${raw}`
+            : raw;
+      if (/^https?:\/\//i.test(targetUrl)) {
+        void openUrl(targetUrl);
+      }
+    };
+    document.addEventListener('click', onGlobalLinkClick, true);
+    return () => document.removeEventListener('click', onGlobalLinkClick, true);
+  }, []);
 
   // Apply light/dark/system theme per Modern Web Guidance
   useEffect(() => {

@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   ArrowUp,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   CloudDownload,
   CloudUpload,
@@ -12,9 +14,12 @@ import {
   ExternalLink,
   Eye,
   FileCode,
+  Folder,
+  FolderOpen,
   Globe,
   Laptop,
   Loader2,
+  Play,
   Plus,
   RefreshCw,
   X,
@@ -43,6 +48,79 @@ interface CloudVersionResponse {
   publication?: { versionId: string; publishedAt: string } | null;
 }
 
+interface FileTreeNode {
+  name: string;
+  path: string;
+  isDir: boolean;
+  children: FileTreeNode[];
+}
+
+function buildFileTree(paths: string[]): FileTreeNode[] {
+  const root: FileTreeNode = { name: '', path: '', isDir: true, children: [] };
+
+  for (const rawPath of paths) {
+    const clean = rawPath.replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!clean) continue;
+    const parts = clean.split('/');
+    let cur = root;
+    let acc = '';
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      acc = acc ? `${acc}/${part}` : part;
+      const isDir = i < parts.length - 1;
+      let existing = cur.children.find((c) => c.name === part && c.isDir === isDir);
+      if (!existing) {
+        existing = { name: part, path: acc, isDir, children: [] };
+        cur.children.push(existing);
+      }
+      cur = existing;
+    }
+  }
+
+  const sortNodes = (nodes: FileTreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const n of nodes) {
+      if (n.isDir) sortNodes(n.children);
+    }
+  };
+  sortNodes(root.children);
+  return root.children;
+}
+
+function isSandboxPlaceholderHtml(html: string): boolean {
+  if (!html) return true;
+  if (html.length < 700 && html.includes('正在加载') && /\/p\/[a-z0-9-]+/i.test(html)) {
+    return true;
+  }
+  return false;
+}
+
+function extractPublicPathFromHtml(html: string): string | null {
+  const m = html.match(/\/(?:ai\/)?p\/([a-z0-9-]+)/i);
+  return m ? `${PRISM_AI_BASE}/p/${encodeURIComponent(m[1])}` : null;
+}
+
+function resolveChatLink(href: string): { kind: 'preview' | 'external'; url: string } {
+  const raw = (href || '').trim();
+  if (/^https?:\/\//i.test(raw)) {
+    return { kind: 'external', url: raw };
+  }
+  const pMatch = raw.match(/^\/(?:ai\/)?p\/([a-z0-9-]+)(?:\/.*)?$/i);
+  if (pMatch) {
+    return { kind: 'preview', url: `${PRISM_AI_BASE}/p/${encodeURIComponent(pMatch[1])}` };
+  }
+  if (raw.startsWith('/ai/')) {
+    return { kind: 'external', url: `https://www.prism-ai.cn${raw}` };
+  }
+  if (raw.startsWith('/')) {
+    return { kind: 'external', url: `${PRISM_AI_BASE}${raw}` };
+  }
+  return { kind: 'external', url: raw };
+}
+
 function sanitizeFolderSegment(name: string): string {
   const cleaned = name
     .replace(/[\\/:*?"<>|]/g, '_')
@@ -66,27 +144,39 @@ export function CloudSandboxView() {
   const syncCloudWorkspace = useAppStore((s) => s.syncCloudWorkspace);
   const addCloudProject = useAppStore((s) => s.addCloudProject);
 
+  // Resizable split pane percentage (left chat pane width)
+  const [splitPct, setSplitPct] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem('lc-cloud-split-pct'));
+    return Number.isFinite(saved) && saved >= 26 && saved <= 68 ? saved : 42;
+  });
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+
   const [messages, setMessages] = useState<CloudProjectMessage[]>([]);
   const [activeTask, setActiveTask] = useState<CloudTaskInfo | null>(null);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [sending, setSending] = useState(false);
   const [chatInput, setChatInput] = useState('');
 
-  // Right pane: Live Preview (srcDoc) + Cloud Files
+  // Right pane: Live Preview + Cloud File Tree
   const [rightTab, setRightTab] = useState<'preview' | 'files'>('preview');
   const [previewHtml, setPreviewHtml] = useState<string>('');
   const [headVersionId, setHeadVersionId] = useState<string | null>(null);
   const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
+  const [overridePreviewUrl, setOverridePreviewUrl] = useState<string | null>(null);
+  const [frameKey, setFrameKey] = useState(0);
   const [loadingPreview, setLoadingPreview] = useState(false);
+  const [wakingSandbox, setWakingSandbox] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [pulling, setPulling] = useState(false);
 
   const [cloudFiles, setCloudFiles] = useState<string[]>([]);
+  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string>('');
   const [loadingFiles, setLoadingFiles] = useState(false);
 
-  // New Cloud Project modal bar
+  // New Cloud Project bar
   const [showNewForm, setShowNewForm] = useState(false);
   const [newPrompt, setNewPrompt] = useState('');
   const [creating, setCreating] = useState(false);
@@ -94,8 +184,31 @@ export function CloudSandboxView() {
   const endRef = useRef<HTMLDivElement>(null);
   const selected = projects.find((p) => p.id === selectedId) ?? projects[0] ?? null;
   const headers = desktopAuthHeaders(auth.desktopSessionToken);
-
   const threadQs = selectedThreadId ? `?thread=${encodeURIComponent(selectedThreadId)}` : '';
+
+  const fileTree = useMemo(() => buildFileTree(cloudFiles), [cloudFiles]);
+
+  // Drag handler for split pane
+  useEffect(() => {
+    if (!isDraggingSplit) return;
+    const onMove = (e: PointerEvent) => {
+      const box = splitContainerRef.current?.getBoundingClientRect();
+      if (!box || box.width <= 0) return;
+      const pct = ((e.clientX - box.left) / box.width) * 100;
+      const clamped = Math.max(26, Math.min(68, Math.round(pct * 10) / 10));
+      setSplitPct(clamped);
+    };
+    const onUp = () => {
+      setIsDraggingSplit(false);
+      window.localStorage.setItem('lc-cloud-split-pct', String(splitPct));
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [isDraggingSplit, splitPct]);
 
   const loadProjectDetail = useCallback(
     async (silent = false) => {
@@ -130,11 +243,15 @@ export function CloudSandboxView() {
         url: `${PRISM_AI_BASE}/api/projects/${encodeURIComponent(selected.id)}/versions${threadQs}`,
         headers,
       });
-      setPreviewHtml(res.source || '');
+      const src = res.source || '';
+      setPreviewHtml(src);
       setHeadVersionId(res.thread?.headVersionId ?? null);
-      setPublishedUrl(
-        res.publication?.versionId ? `${PRISM_AI_BASE}/p/${encodeURIComponent(selected.id)}/` : selected.publishedUrl ?? null
-      );
+
+      const pubUrl = res.publication?.versionId
+        ? `${PRISM_AI_BASE}/p/${encodeURIComponent(selected.id)}`
+        : extractPublicPathFromHtml(src) ||
+          (selected.publishedUrl ? selected.publishedUrl.replace(/\/+$/, '') : null);
+      setPublishedUrl(pubUrl);
     } catch {
       setPreviewHtml('');
     } finally {
@@ -155,6 +272,13 @@ export function CloudSandboxView() {
         .map((f) => (typeof f === 'string' ? f : !f.isDir ? f.path || '' : ''))
         .filter(Boolean);
       setCloudFiles(list);
+      // Auto-expand top-level folders
+      const initialExpanded: Record<string, boolean> = {};
+      for (const p of list) {
+        const seg = p.split('/')[0];
+        if (p.includes('/') && seg) initialExpanded[seg] = true;
+      }
+      setExpandedDirs(initialExpanded);
     } catch {
       setCloudFiles([]);
     } finally {
@@ -189,6 +313,7 @@ export function CloudSandboxView() {
     if (!selected || !auth.signedIn) return;
     setSelectedFile(null);
     setFileContent('');
+    setOverridePreviewUrl(null);
     void Promise.all([loadProjectDetail(false), loadPreviewAndVersion()]);
   }, [selected?.id, selectedThreadId, auth.signedIn]);
 
@@ -202,7 +327,6 @@ export function CloudSandboxView() {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, activeTask?.status]);
 
-  // Poll cloud server job while running/queued, then auto-refresh preview
   const isCloudBusy = activeTask?.status === 'running' || activeTask?.status === 'queued';
   useEffect(() => {
     if (!isCloudBusy || !selected) return;
@@ -241,6 +365,27 @@ export function CloudSandboxView() {
       showToast('error', err instanceof Error ? err.message : '发送云端指令失败');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleWakeSandbox = async () => {
+    if (!selected || !auth.desktopSessionToken || wakingSandbox) return;
+    setWakingSandbox(true);
+    try {
+      await nativeJson<Record<string, unknown>>({
+        method: 'POST',
+        url: `${PRISM_AI_BASE}/api/sandbox/${encodeURIComponent(selected.id)}/status${threadQs}`,
+        headers,
+        body: {},
+        timeoutMs: 45_000,
+      });
+      await loadPreviewAndVersion();
+      setFrameKey((k) => k + 1);
+      showToast('success', '云端沙箱容器已唤醒并刷新预览');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '唤醒云沙箱失败');
+    } finally {
+      setWakingSandbox(false);
     }
   };
 
@@ -289,12 +434,11 @@ export function CloudSandboxView() {
         body: { action: 'publish', version: headVersionId, reapply: true },
       });
       const pubUrl = res.url
-        ? res.url.startsWith('http')
-          ? res.url
-          : `https://www.prism-ai.cn${res.url}`
-        : `${PRISM_AI_BASE}/p/${encodeURIComponent(selected.id)}/`;
+        ? (res.url.startsWith('http') ? res.url : `https://www.prism-ai.cn${res.url}`).replace(/\/+$/, '')
+        : `${PRISM_AI_BASE}/p/${encodeURIComponent(selected.id)}`;
       setPublishedUrl(pubUrl);
-      showToast('success', '已发布公网链接！');
+      setFrameKey((k) => k + 1);
+      showToast('success', '已更新公网发布地址并刷新实时预览！');
       void syncCloudWorkspace();
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '发布公网失败');
@@ -343,6 +487,57 @@ export function CloudSandboxView() {
       setPulling(false);
     }
   };
+
+  // Decide the best live preview mode:
+  // If `previewHtml` is a sandbox placeholder ("正在加载 ... (/p/...)"), ALWAYS load the real live URL!
+  const isPlaceholder = isSandboxPlaceholderHtml(previewHtml);
+  const liveIframeUrl = overridePreviewUrl || (isPlaceholder ? publishedUrl : null) || (!previewHtml ? publishedUrl : null);
+
+  const renderTreeNodes = (nodes: FileTreeNode[], depth = 0) =>
+    nodes.map((node) => {
+      if (node.isDir) {
+        const isOpen = Boolean(expandedDirs[node.path]);
+        return (
+          <div key={`dir:${node.path}`}>
+            <button
+              type="button"
+              className="lc-file-tree-row lc-file-tree-dir"
+              style={{ paddingLeft: 8 + depth * 14 }}
+              onClick={() =>
+                setExpandedDirs((prev) => ({ ...prev, [node.path]: !prev[node.path] }))
+              }
+            >
+              {isOpen ? (
+                <ChevronDown size={12} style={{ flexShrink: 0, color: 'var(--muted)' }} />
+              ) : (
+                <ChevronRight size={12} style={{ flexShrink: 0, color: 'var(--muted)' }} />
+              )}
+              {isOpen ? (
+                <FolderOpen size={13} style={{ flexShrink: 0, color: 'var(--action)' }} />
+              ) : (
+                <Folder size={13} style={{ flexShrink: 0, color: 'var(--muted)' }} />
+              )}
+              <span className="lc-ellipsis">{node.name}</span>
+            </button>
+            {isOpen && renderTreeNodes(node.children, depth + 1)}
+          </div>
+        );
+      }
+      return (
+        <button
+          key={`file:${node.path}`}
+          type="button"
+          className="lc-file-tree-row"
+          data-selected={selectedFile === node.path ? 'true' : 'false'}
+          style={{ paddingLeft: 22 + depth * 14 }}
+          title={node.path}
+          onClick={() => void openCloudFile(node.path)}
+        >
+          <FileCode size={12} style={{ flexShrink: 0, color: 'var(--muted)' }} />
+          <span className="lc-ellipsis">{node.name}</span>
+        </button>
+      );
+    });
 
   return (
     <div className="lc-main">
@@ -453,21 +648,31 @@ export function CloudSandboxView() {
           请在左侧「最近项目」选择一个云端项目，或点击上方「新建云项目」。
         </div>
       ) : (
-        <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+        <div
+          ref={splitContainerRef}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: 'flex',
+            overflow: 'hidden',
+            position: 'relative',
+            userSelect: isDraggingSplit ? 'none' : undefined,
+          }}
+        >
           {/* Left Split: Cloud Server Conversation */}
           <div
             style={{
-              width: '45%',
-              minWidth: 320,
-              borderRight: '1px solid var(--line)',
+              width: `${splitPct}%`,
+              minWidth: 260,
               display: 'flex',
               flexDirection: 'column',
               background: 'var(--canvas)',
+              flexShrink: 0,
             }}
           >
             <div style={{ padding: '8px 14px', borderBottom: '1px solid var(--line)', background: 'var(--surface)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
               <span style={{ color: 'var(--muted)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <span className="lc-dot" data-ok={isCloudBusy ? 'true' : 'true'} />
+                <span className="lc-dot" data-ok="true" />
                 {isCloudBusy
                   ? `云服务器执行中：${activeTask?.detail || activeTask?.status}`
                   : `云服务器对话历史 (${messages.length} 条)`}
@@ -500,7 +705,33 @@ export function CloudSandboxView() {
                       </div>
                     ) : (
                       <div key={m.id} className="lc-md" style={{ fontSize: 13.5 }}>
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm]}
+                          components={{
+                            a: ({ href, children }) => (
+                              <a
+                                href={href || '#'}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  const resolved = resolveChatLink(href || '');
+                                  if (resolved.kind === 'preview') {
+                                    setRightTab('preview');
+                                    setOverridePreviewUrl(resolved.url);
+                                    setFrameKey((k) => k + 1);
+                                  } else if (resolved.url) {
+                                    void openUrl(resolved.url);
+                                  }
+                                }}
+                                style={{ color: 'var(--action)', textDecoration: 'underline', cursor: 'pointer' }}
+                              >
+                                {children}
+                              </a>
+                            ),
+                          }}
+                        >
+                          {m.content}
+                        </ReactMarkdown>
                       </div>
                     )
                   )}
@@ -546,8 +777,21 @@ export function CloudSandboxView() {
             </div>
           </div>
 
-          {/* Right Split: Live HTML Preview (srcDoc) + Cloud Files */}
-          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--surface)' }}>
+          {/* Draggable Vertical Splitter Handle */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖拽调整左右分栏宽度"
+            className="lc-split-handle"
+            data-dragging={isDraggingSplit ? 'true' : 'false'}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setIsDraggingSplit(true);
+            }}
+          />
+
+          {/* Right Split: Live Preview + Collapsible Cloud File Tree */}
+          <div style={{ flex: 1, minWidth: 280, display: 'flex', flexDirection: 'column', background: 'var(--surface)', position: 'relative' }}>
             <div
               style={{
                 height: 40,
@@ -586,7 +830,14 @@ export function CloudSandboxView() {
                   type="button"
                   className="lc-btn"
                   style={{ minBlockSize: 26, fontSize: 11.5, padding: '0 8px' }}
-                  onClick={() => (rightTab === 'preview' ? void loadPreviewAndVersion() : void loadCloudFiles())}
+                  onClick={() => {
+                    if (rightTab === 'preview') {
+                      void loadPreviewAndVersion();
+                      setFrameKey((k) => k + 1);
+                    } else {
+                      void loadCloudFiles();
+                    }
+                  }}
                 >
                   <RefreshCw size={11} className={loadingPreview || loadingFiles ? 'spin' : undefined} />
                   刷新
@@ -610,29 +861,35 @@ export function CloudSandboxView() {
                     style={{ minBlockSize: 26, fontSize: 11.5, padding: '0 8px' }}
                     onClick={() => void openUrl(publishedUrl)}
                   >
-                    访问公网 <ExternalLink size={11} />
+                    浏览器打开 <ExternalLink size={11} />
                   </button>
                 )}
               </div>
             </div>
 
+            {/* Transparent pointer shield over iframe while dragging split bar */}
+            {isDraggingSplit && (
+              <div style={{ position: 'absolute', inset: 0, zIndex: 30, cursor: 'col-resize' }} />
+            )}
+
             {rightTab === 'preview' ? (
-              previewHtml ? (
+              liveIframeUrl ? (
                 <iframe
-                  key={`${selected.id}-${headVersionId || 'v0'}-${previewHtml.length}`}
+                  key={`url-${selected.id}-${liveIframeUrl}-${frameKey}`}
                   title={`实时预览 - ${selected.title}`}
+                  src={liveIframeUrl}
+                  style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
+                />
+              ) : previewHtml && !isPlaceholder ? (
+                <iframe
+                  key={`doc-${selected.id}-${headVersionId || 'v0'}-${frameKey}`}
+                  title={`静态预览 - ${selected.title}`}
                   srcDoc={previewHtml}
                   sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
                   style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
                 />
-              ) : publishedUrl ? (
-                <iframe
-                  title={`公网预览 - ${selected.title}`}
-                  src={publishedUrl}
-                  style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
-                />
               ) : (
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: 'var(--muted)', padding: 24, textAlign: 'center' }}>
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, color: 'var(--muted)', padding: 24, textAlign: 'center' }}>
                   {loadingPreview ? (
                     <>
                       <Loader2 size={18} className="spin" />
@@ -640,9 +897,33 @@ export function CloudSandboxView() {
                     </>
                   ) : (
                     <>
-                      <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ink)' }}>当前版本暂无可直接渲染的静态预览</div>
-                      <div style={{ fontSize: 12.5, maxWidth: 340 }}>
-                        你可以直接在左侧发送指令生成/构建页面，或点击上方「拉取到本地开发」在本地电脑完整运行调试。
+                      <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink)' }}>
+                        该云端全栈项目容器当前处于休眠或未发布状态
+                      </div>
+                      <div style={{ fontSize: 12.5, maxWidth: 360, lineHeight: 1.55 }}>
+                        可点击下方按钮立即唤醒云端容器或发布公网，也可以点顶部「拉取到本地开发」在本机电脑直接运行。
+                      </div>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button
+                          type="button"
+                          className="lc-btn lc-btn-primary"
+                          disabled={wakingSandbox}
+                          onClick={() => void handleWakeSandbox()}
+                        >
+                          {wakingSandbox ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
+                          {wakingSandbox ? '正在唤醒容器…' : '唤醒云端预览'}
+                        </button>
+                        {headVersionId && (
+                          <button
+                            type="button"
+                            className="lc-btn"
+                            disabled={publishing}
+                            onClick={() => void handlePublishCloud()}
+                          >
+                            <Globe size={13} />
+                            一键发布公网
+                          </button>
+                        )}
                       </div>
                     </>
                   )}
@@ -650,36 +931,31 @@ export function CloudSandboxView() {
               )
             ) : (
               <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
-                <div style={{ width: 210, borderRight: '1px solid var(--line)', overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <div style={{ width: 224, borderRight: '1px solid var(--line)', overflowY: 'auto', padding: '8px 6px', display: 'flex', flexDirection: 'column', gap: 1 }}>
                   {loadingFiles ? (
                     <div style={{ fontSize: 12, color: 'var(--muted)', padding: 10 }}>读取云端文件树…</div>
-                  ) : cloudFiles.length === 0 ? (
+                  ) : fileTree.length === 0 ? (
                     <div style={{ fontSize: 12, color: 'var(--muted)', padding: 10 }}>
                       云端容器休眠或无源码文件，发送指令即可唤醒。
                     </div>
                   ) : (
-                    cloudFiles.map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        className="lc-popover-item"
-                        data-selected={selectedFile === f ? 'true' : 'false'}
-                        style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}
-                        onClick={() => void openCloudFile(f)}
-                      >
-                        <FileCode size={12} style={{ flexShrink: 0, color: 'var(--muted)' }} />
-                        <span className="lc-ellipsis">{f}</span>
-                      </button>
-                    ))
+                    renderTreeNodes(fileTree, 0)
                   )}
                 </div>
                 <div style={{ flex: 1, minWidth: 0, overflow: 'auto', padding: 14, background: 'var(--canvas)' }}>
                   {selectedFile ? (
-                    <pre style={{ margin: 0, fontSize: 12, lineHeight: 1.55, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', whiteSpace: 'pre-wrap' }}>
-                      {fileContent}
-                    </pre>
+                    <div>
+                      <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 10, paddingBottom: 6, borderBottom: '1px solid var(--line)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                        {selectedFile}
+                      </div>
+                      <pre style={{ margin: 0, fontSize: 12, lineHeight: 1.55, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', whiteSpace: 'pre-wrap' }}>
+                        {fileContent}
+                      </pre>
+                    </div>
                   ) : (
-                    <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>点击左侧云端文件查看源码，或点击顶部「拉取到本地开发」将整个工程同步至本机文件夹。</div>
+                    <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                      在左侧目录树点击文件即可查看源码，或点击顶部「拉取到本地开发」将整个工程同步至本机文件夹。
+                    </div>
                   )}
                 </div>
               </div>
