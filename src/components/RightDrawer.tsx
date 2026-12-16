@@ -35,7 +35,8 @@ export function RightDrawer() {
     <aside className="lc-drawer" aria-label="工作区与 MCP 详情">
       <div
         className="lc-topbar"
-        style={{ height: 46, padding: '0 14px' }}
+        data-tauri-drag-region
+        style={{ padding: '0 14px' }}
       >
         <span style={{ fontSize: 12.5, fontWeight: 600 }}>工作区与连接器</span>
         <button type="button" className="lc-icon-btn" aria-label="关闭面板" onClick={() => setOpen(false)}>

@@ -190,7 +190,7 @@ export function WorkspaceView() {
   return (
     <div className="lc-main">
       {/* Clean Topbar */}
-      <header className="lc-topbar">
+      <header className="lc-topbar" data-tauri-drag-region>
         <div className="lc-topbar-title">
           {activeSession ? activeSession.title : '棱创 AI · 本地与云沙箱工作区'}
         </div>

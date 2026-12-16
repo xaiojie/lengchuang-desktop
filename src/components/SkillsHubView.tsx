@@ -243,7 +243,7 @@ export function SkillsHubView() {
 
   return (
     <div className="lc-main">
-      <header className="lc-topbar">
+      <header className="lc-topbar" data-tauri-drag-region>
         <div className="lc-topbar-title">技能 &amp; MCP 中心</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span className="lc-status-pill">

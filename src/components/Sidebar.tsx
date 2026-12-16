@@ -48,6 +48,7 @@ export function Sidebar() {
 
   return (
     <aside className="lc-sidebar" aria-label="侧边导航">
+      <div className="lc-drag-bar" data-tauri-drag-region />
       <div className="lc-brand-row">
         <img src="/logo.png" alt="棱创 AI" className="lc-brand-logo" />
         <div>

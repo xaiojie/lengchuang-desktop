@@ -86,7 +86,6 @@ export function App() {
 
   return (
     <div className="lc-shell">
-      <div className="lc-drag-bar" data-tauri-drag-region />
       <div className="lc-body">
         <Sidebar />
         {renderMain()}

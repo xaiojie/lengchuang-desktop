@@ -122,7 +122,7 @@ export function PrismMallView() {
 
   return (
     <div className="lc-main">
-      <header className="lc-topbar">
+      <header className="lc-topbar" data-tauri-drag-region>
         <div className="lc-topbar-title">棱创商城 · AI 三平台自然语言比价</div>
         <div style={{ display: 'flex', gap: 8 }}>
           {result && (
@@ -359,7 +359,7 @@ export function PrismNewsView() {
 
   return (
     <div className="lc-main">
-      <header className="lc-topbar">
+      <header className="lc-topbar" data-tauri-drag-region>
         <div className="lc-topbar-title">棱视资讯 · 全球科技与产业热点速览</div>
         <div style={{ display: 'flex', gap: 8 }}>
           {digest && digest.items.length > 0 && (
@@ -525,7 +525,7 @@ export function PrismStudioView() {
 
   return (
     <div className="lc-main">
-      <header className="lc-topbar">
+      <header className="lc-topbar" data-tauri-drag-region>
         <div className="lc-topbar-title">AI 视频创作 · 外部 CLI 协同</div>
         <button type="button" className="lc-btn" onClick={() => void detectClis()} disabled={loadingCli}>
           <RefreshCw size={13} className={loadingCli ? 'spin' : undefined} />

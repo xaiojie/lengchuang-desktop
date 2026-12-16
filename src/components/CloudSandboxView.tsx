@@ -95,7 +95,7 @@ export function CloudSandboxView() {
 
   return (
     <div className="lc-main">
-      <header className="lc-topbar">
+      <header className="lc-topbar" data-tauri-drag-region>
         <div className="lc-topbar-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Cloud size={15} style={{ color: 'var(--action)' }} aria-hidden="true" />
           棱创云沙箱（Cloud Sandbox · 实时预览）
