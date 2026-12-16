@@ -25,7 +25,8 @@ import {
   Wand2,
   Wrench,
 } from 'lucide-react';
-import { useAppStore } from '../store/app-store';
+import { PRISM_AI_BASE, useAppStore } from '../store/app-store';
+import { formatFriendlyModelError } from '../lib/friendly-error';
 import type { ToolCallTrace } from '../types/prism';
 
 const QUICK_PROMPTS = [
@@ -130,6 +131,8 @@ export function WorkspaceView() {
   const setRightDrawerOpen = useAppStore((s) => s.setRightDrawerOpen);
   const setShowPushModal = useAppStore((s) => s.setShowPushModal);
   const setShowAuthModal = useAppStore((s) => s.setShowAuthModal);
+  const refreshAuth = useAppStore((s) => s.refreshAuth);
+  const showToast = useAppStore((s) => s.showToast);
   const pendingPromptDraft = useAppStore((s) => s.pendingPromptDraft);
   const setPendingPromptDraft = useAppStore((s) => s.setPendingPromptDraft);
 
@@ -308,10 +311,70 @@ export function WorkspaceView() {
                   )}
 
                   {msg.error ? (
-                    <div role="alert" className="lc-error-box">
-                      <strong>调用失败：</strong>
-                      {msg.error}
-                    </div>
+                    (() => {
+                      const info = formatFriendlyModelError(msg.error);
+                      return (
+                        <div role="alert" className="lc-error-box">
+                          <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 4 }}>
+                            {info.title}
+                          </div>
+                          <div style={{ fontSize: 12.5, lineHeight: 1.6, color: 'var(--ink)' }}>
+                            {info.message}
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                            {(info.kind === 'quota' || info.kind === 'rate_limit' || info.kind === 'upstream') && (
+                              <button
+                                type="button"
+                                className="lc-btn"
+                                style={{ minBlockSize: 28, fontSize: 12 }}
+                                onClick={() => {
+                                  const fallback =
+                                    models.find((m) => m.id === 'deepseek-v4.1-flash') ||
+                                    models.find((m) => m.id === 'gemini-2.5-flash') ||
+                                    models.find((m) => m.id !== selectedModel);
+                                  if (fallback) {
+                                    setSelectedModel(fallback.id);
+                                    showToast('success', `已切换为 ${fallback.label}，可直接重新发送`);
+                                  }
+                                }}
+                              >
+                                切换轻量模型继续
+                              </button>
+                            )}
+                            {info.kind === 'quota' && (
+                              <button
+                                type="button"
+                                className="lc-btn lc-btn-primary"
+                                style={{ minBlockSize: 28, fontSize: 12 }}
+                                onClick={() => void openUrl(`${PRISM_AI_BASE}/workspace?view=tokens`)}
+                              >
+                                前往管理令牌 / 补充额度
+                              </button>
+                            )}
+                            {info.kind === 'auth' && (
+                              <button
+                                type="button"
+                                className="lc-btn lc-btn-primary"
+                                style={{ minBlockSize: 28, fontSize: 12 }}
+                                onClick={() => {
+                                  void refreshAuth().then(() => {
+                                    showToast('info', '已尝试刷新授权，如仍失败请重新登录');
+                                  });
+                                }}
+                              >
+                                刷新授权
+                              </button>
+                            )}
+                          </div>
+                          {info.rawDetail && (
+                            <details style={{ marginTop: 8, fontSize: 11.5, color: 'var(--muted)' }}>
+                              <summary style={{ cursor: 'pointer', userSelect: 'none' }}>查看技术详情</summary>
+                              <div className="lc-error-raw">{info.rawDetail}</div>
+                            </details>
+                          )}
+                        </div>
+                      );
+                    })()
                   ) : msg.content ? (
                     <div className="lc-md">
                       <ReactMarkdown

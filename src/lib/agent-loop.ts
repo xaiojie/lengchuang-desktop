@@ -474,7 +474,13 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<{
 
         if (tc.name === 'list_dir') {
           const rel = typeof parsedArgs.path === 'string' && parsedArgs.path.trim() ? parsedArgs.path.trim() : '';
-          const target = rel ? `${params.workdir.replace(/\/$/, '')}/${rel}` : params.workdir;
+          const isAbs = rel.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(rel);
+          const target =
+            !rel || rel === '.' || rel === './'
+              ? params.workdir
+              : isAbs
+                ? rel
+                : `${params.workdir.replace(/[/\\]+$/, '')}/${rel.replace(/^\.\/+/, '')}`;
           const entries = await tauriApi.fsListDir(target, 150);
           toolOutput = JSON.stringify(entries, null, 2);
         } else if (tc.name === 'read_file') {

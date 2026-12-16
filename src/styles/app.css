@@ -669,14 +669,33 @@ button:disabled {
 }
 
 .lc-error-box {
-  padding: 11px 14px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in oklab, var(--danger) 40%, var(--line));
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in oklab, var(--danger) 35%, var(--line));
   border-left: 3px solid var(--danger);
   background: var(--danger-bg);
   color: var(--danger);
   font-size: 13px;
   line-height: 1.55;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.lc-error-raw {
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  max-height: 120px;
+  overflow-y: auto;
 }
 
 .lc-tool-card {
