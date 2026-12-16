@@ -27,6 +27,7 @@ import {
 } from '../types/prism';
 
 export const PRISM_AI_BASE = 'https://www.prism-ai.cn/ai';
+export const PRISM_DESKTOP_LLM_BASE = `${PRISM_AI_BASE}/api/ecosystem/desktop-llm`;
 export const PRISM_FASTAPI_BASE = 'https://www.prism-ai.cn/fastapi/v1';
 export const PRISM_MCP_MEMORY_URL = `${PRISM_AI_BASE}/api/mcp/memory`;
 
@@ -613,27 +614,60 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   syncLiveModels: async () => {
     const s = get();
-    const token = s.customApiKey || s.auth.apiToken;
-    const baseUrl = (s.customApiBaseUrl || s.auth.apiBaseUrl || PRISM_FASTAPI_BASE).replace(/\/+$/, '');
-    if (!token) return;
+    const useCustom = Boolean(s.customApiKey);
+    if (useCustom) {
+      const baseUrl = (s.customApiBaseUrl || PRISM_FASTAPI_BASE).replace(/\/+$/, '');
+      try {
+        const res = await nativeJson<{ data?: Array<{ id: string }> }>({
+          method: 'GET',
+          url: `${baseUrl}/models`,
+          headers: { Authorization: `Bearer ${s.customApiKey}` },
+          timeoutMs: 10_000,
+        });
+        const ids = (res.data || []).map((m) => m.id).filter(Boolean);
+        if (ids.length === 0) return;
+        const merged: GatewayModel[] = ids.map(modelLabelMeta);
+        const nextSelected = ids.includes(s.selectedModel) ? s.selectedModel : merged[0].id;
+        set({ models: merged, selectedModel: nextSelected });
+      } catch {
+        // Keep current models
+      }
+      return;
+    }
+
+    // Default: sync live Cool Admin 8 unified credits model catalog from main site
     try {
-      const res = await nativeJson<{ data?: Array<{ id: string }> }>({
+      const res = await nativeJson<{
+        defaultModel?: string;
+        data?: Array<{
+          id: string;
+          label?: string;
+          badge?: string;
+          group?: string;
+        }>;
+      }>({
         method: 'GET',
-        url: `${baseUrl}/models`,
-        headers: { Authorization: `Bearer ${token}` },
+        url: `${PRISM_DESKTOP_LLM_BASE}/models`,
+        headers: desktopAuthHeaders(s.auth.desktopSessionToken),
         timeoutMs: 10_000,
       });
-      const ids = (res.data || []).map((m) => m.id).filter(Boolean);
-      if (ids.length === 0) return;
-      const curatedIds = new Set(DEFAULT_GATEWAY_MODELS.map((m) => m.id));
-      const merged: GatewayModel[] = [
-        ...DEFAULT_GATEWAY_MODELS.filter((m) => ids.includes(m.id)),
-        ...ids.filter((id) => !curatedIds.has(id)).map(modelLabelMeta),
-      ];
-      const nextSelected = ids.includes(s.selectedModel) ? s.selectedModel : merged[0].id;
+      const items = (res.data || []).filter((m) => Boolean(m.id));
+      if (items.length === 0) return;
+      const merged: GatewayModel[] = items.map((m) => ({
+        id: m.id,
+        label: m.label || m.id,
+        badge: m.badge || m.group || '平台模型',
+        group: m.group || '平台',
+      }));
+      const curExists = merged.some((m) => m.id === s.selectedModel);
+      const nextSelected = curExists
+        ? s.selectedModel
+        : res.defaultModel && merged.some((m) => m.id === res.defaultModel)
+          ? res.defaultModel
+          : merged[0].id;
       set({ models: merged, selectedModel: nextSelected });
     } catch {
-      // Keep curated default models
+      // Keep cached models
     }
   },
 
@@ -948,10 +982,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!prompt || get().isStreaming) return;
 
     const s = get();
-    const apiKey = s.customApiKey || s.auth.apiToken;
-    const baseUrl = s.customApiBaseUrl || s.auth.apiBaseUrl || PRISM_FASTAPI_BASE;
+    const useCustom = Boolean(s.customApiKey);
+    const apiKey = useCustom ? s.customApiKey : s.auth.desktopSessionToken;
+    const baseUrl = useCustom
+      ? s.customApiBaseUrl || PRISM_FASTAPI_BASE
+      : PRISM_DESKTOP_LLM_BASE;
     if (!apiKey) {
-      get().showToast('error', '请先点击左下角「登录棱创 AI」一键直连 3 折通道，或在设置中配置自定义 Key。');
+      set({ showAuthModal: true });
+      get().showToast('error', '请先登录棱创 AI 账号（直接复用主站积分钱包），或在设置中配置自定义 Key。');
       return;
     }
 
@@ -1075,6 +1113,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     } finally {
       set({ isStreaming: false, activeStreamId: null, pendingApproval: null });
       get().persist();
+      if (!useCustom && get().auth.signedIn) {
+        void get().refreshAuth();
+      }
     }
   },
 }));

@@ -132,14 +132,14 @@ export function SettingsModal() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
             <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <ShieldCheck size={14} />
-              棱创 3 折直连网关
+              棱创统一积分通道
             </span>
-            <span className="lc-badge" data-tone={auth.signedIn && auth.apiToken ? 'success' : undefined}>
-              {auth.signedIn && auth.apiToken ? `已免密直连 (${auth.apiTokenPrefix || 'sk-***'})` : '未登录'}
+            <span className="lc-badge" data-tone={auth.signedIn ? 'success' : undefined}>
+              {auth.signedIn ? `已直连（余额 ${(auth.account?.balanceCredits ?? 0).toLocaleString()} 积分）` : '未登录'}
             </span>
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.55 }}>
-            默认地址：<code>{PRISM_FASTAPI_BASE}</code>。登录棱创 AI 账号后自动获取专属直连令牌，无需手动填写。
+            默认直接复用棱创主站积分钱包、会员权益与实时模型目录（与网页版共用同一账本）。下方仅在你想使用外部第三方 Key 时填写。
           </div>
 
           <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>

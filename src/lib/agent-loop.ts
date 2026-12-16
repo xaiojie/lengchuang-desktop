@@ -275,6 +275,7 @@ async function runSingleStreamTurn(params: {
 
       try {
         const parsed = JSON.parse(ev.data) as {
+          error?: { message?: string };
           choices?: Array<{
             delta?: {
               content?: string | null;
@@ -286,6 +287,11 @@ async function runSingleStreamTurn(params: {
             };
           }>;
         };
+        if (parsed.error?.message) {
+          cleanup();
+          reject(new Error(parsed.error.message));
+          return;
+        }
         const delta = parsed.choices?.[0]?.delta;
         if (!delta) return;
 

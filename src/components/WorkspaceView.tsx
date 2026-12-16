@@ -131,7 +131,6 @@ export function WorkspaceView() {
   const setRightDrawerOpen = useAppStore((s) => s.setRightDrawerOpen);
   const setShowPushModal = useAppStore((s) => s.setShowPushModal);
   const setShowAuthModal = useAppStore((s) => s.setShowAuthModal);
-  const refreshAuth = useAppStore((s) => s.refreshAuth);
   const showToast = useAppStore((s) => s.showToast);
   const pendingPromptDraft = useAppStore((s) => s.pendingPromptDraft);
   const setPendingPromptDraft = useAppStore((s) => s.setPendingPromptDraft);
@@ -322,15 +321,15 @@ export function WorkspaceView() {
                             {info.message}
                           </div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-                            {(info.kind === 'quota' || info.kind === 'rate_limit' || info.kind === 'upstream') && (
+                            {(info.kind === 'tier' || info.kind === 'quota' || info.kind === 'rate_limit' || info.kind === 'upstream') && (
                               <button
                                 type="button"
                                 className="lc-btn"
                                 style={{ minBlockSize: 28, fontSize: 12 }}
                                 onClick={() => {
                                   const fallback =
-                                    models.find((m) => m.id === 'deepseek-v4.1-flash') ||
-                                    models.find((m) => m.id === 'gemini-2.5-flash') ||
+                                    models.find((m) => m.id.includes('deepseek-v4.1-flash')) ||
+                                    models.find((m) => m.id.includes('gemini-2.5-flash')) ||
                                     models.find((m) => m.id !== selectedModel);
                                   if (fallback) {
                                     setSelectedModel(fallback.id);
@@ -341,14 +340,24 @@ export function WorkspaceView() {
                                 切换轻量模型继续
                               </button>
                             )}
-                            {info.kind === 'quota' && (
+                            {(info.kind === 'credits' || info.kind === 'quota') && (
                               <button
                                 type="button"
                                 className="lc-btn lc-btn-primary"
                                 style={{ minBlockSize: 28, fontSize: 12 }}
-                                onClick={() => void openUrl(`${PRISM_AI_BASE}/workspace?view=tokens`)}
+                                onClick={() => void openUrl(`${PRISM_AI_BASE}/workspace?view=billing&tab=credits`)}
                               >
-                                前往管理令牌 / 补充额度
+                                前往积分充值
+                              </button>
+                            )}
+                            {info.kind === 'tier' && (
+                              <button
+                                type="button"
+                                className="lc-btn lc-btn-primary"
+                                style={{ minBlockSize: 28, fontSize: 12 }}
+                                onClick={() => void openUrl(`${PRISM_AI_BASE}/workspace?view=billing&tab=plans`)}
+                              >
+                                查看会员方案
                               </button>
                             )}
                             {info.kind === 'auth' && (
@@ -356,13 +365,9 @@ export function WorkspaceView() {
                                 type="button"
                                 className="lc-btn lc-btn-primary"
                                 style={{ minBlockSize: 28, fontSize: 12 }}
-                                onClick={() => {
-                                  void refreshAuth().then(() => {
-                                    showToast('info', '已尝试刷新授权，如仍失败请重新登录');
-                                  });
-                                }}
+                                onClick={() => setShowAuthModal(true)}
                               >
-                                刷新授权
+                                重新登录
                               </button>
                             )}
                           </div>
