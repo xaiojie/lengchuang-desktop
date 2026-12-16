@@ -1,0 +1,635 @@
+import { create } from 'zustand';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from '@tauri-apps/plugin-notification';
+import { nativeJson, tauriApi } from '../lib/tauri';
+import { memoryMcpClient } from '../lib/mcp-client';
+import { OFFICIAL_SKILLS, OFFICIAL_SKILL_SLUGS } from '../lib/official-skills';
+import { runAgentTurn } from '../lib/agent-loop';
+import {
+  DEFAULT_GATEWAY_MODELS,
+  type ChatMessage,
+  type ChatSession,
+  type EngineMode,
+  type GatewayModel,
+  type InstalledSkill,
+  type McpToolDef,
+  type NavTab,
+  type PendingApproval,
+  type PrismAuthSession,
+  type ThemeMode,
+} from '../types/prism';
+
+export const PRISM_AI_BASE = 'https://www.prism-ai.cn/ai';
+export const PRISM_FASTAPI_BASE = 'https://www.prism-ai.cn/fastapi/v1';
+export const PRISM_MCP_MEMORY_URL = `${PRISM_AI_BASE}/api/mcp/memory`;
+
+const EMPTY_AUTH: PrismAuthSession = {
+  signedIn: false,
+  account: null,
+  desktopSessionToken: null,
+  apiBaseUrl: PRISM_FASTAPI_BASE,
+  apiToken: null,
+  apiTokenPrefix: null,
+  mcpMemoryUrl: PRISM_MCP_MEMORY_URL,
+  mcpMemoryToken: null,
+  ssoUrls: {
+    mallUrl: 'https://www.prism-ai.cn/mall/',
+    newsUrl: 'https://www.prism-ai.cn/prism_news/',
+    mediaUrl: `${PRISM_AI_BASE}/media`,
+    workspaceUrl: `${PRISM_AI_BASE}/workspace`,
+  },
+  updatedAt: null,
+};
+
+interface PersistedState {
+  auth: PrismAuthSession;
+  theme: ThemeMode;
+  workdir: string;
+  selectedModel: string;
+  customApiBaseUrl: string;
+  customApiKey: string;
+  disabledSkillSlugs: string[];
+  sessions: ChatSession[];
+}
+
+interface AppStoreState {
+  initialized: boolean;
+  nav: NavTab;
+  engine: EngineMode;
+  theme: ThemeMode;
+  rightDrawerOpen: boolean;
+  showSettings: boolean;
+  showPushModal: boolean;
+
+  auth: PrismAuthSession;
+  customApiBaseUrl: string;
+  customApiKey: string;
+  models: GatewayModel[];
+  selectedModel: string;
+
+  workdir: string;
+  sessions: ChatSession[];
+  activeSessionId: string | null;
+  pendingPromptDraft: string;
+
+  isStreaming: boolean;
+  activeStreamId: string | null;
+  abortedFlag: boolean;
+  pendingApproval: PendingApproval | null;
+
+  installedSkills: InstalledSkill[];
+  disabledSkillSlugs: string[];
+
+  mcpConnected: boolean;
+  mcpTools: McpToolDef[];
+  mcpError: string | null;
+
+  toast: { kind: 'info' | 'success' | 'error'; text: string } | null;
+
+  bootstrap: () => Promise<void>;
+  persist: () => void;
+  setNav: (nav: NavTab) => void;
+  setEngine: (engine: EngineMode) => void;
+  setTheme: (theme: ThemeMode) => void;
+  setRightDrawerOpen: (open: boolean) => void;
+  setShowSettings: (open: boolean) => void;
+  setShowPushModal: (open: boolean) => void;
+  setSelectedModel: (modelId: string) => void;
+  setWorkdir: (dir: string) => void;
+  setPendingPromptDraft: (text: string) => void;
+  setCustomGateway: (baseUrl: string, apiKey: string) => void;
+  showToast: (kind: 'info' | 'success' | 'error', text: string) => void;
+  clearToast: () => void;
+
+  openBrowserLogin: () => Promise<void>;
+  redeemTicket: (ticket: string) => Promise<boolean>;
+  refreshAuth: () => Promise<void>;
+  logout: () => void;
+  syncLiveModels: () => Promise<void>;
+  connectMemoryMcp: () => Promise<void>;
+
+  reloadInstalledSkills: () => Promise<void>;
+  toggleSkillEnabled: (slug: string) => void;
+
+  newSession: () => void;
+  selectSession: (id: string) => void;
+  deleteSession: (id: string) => void;
+  sendMessage: (prompt: string) => Promise<void>;
+  stopStreaming: () => Promise<void>;
+  resolveApproval: (decision: 'allow' | 'allow_session' | 'deny') => void;
+}
+
+const sessionApprovedShellMap = new Map<string, Set<string>>();
+
+function modelLabelMeta(id: string): GatewayModel {
+  const preset = DEFAULT_GATEWAY_MODELS.find((m) => m.id === id);
+  if (preset) return preset;
+  const group = id.startsWith('claude')
+    ? 'Claude'
+    : id.startsWith('gpt')
+      ? 'OpenAI'
+      : id.startsWith('gemini')
+        ? 'Gemini'
+        : id.startsWith('deepseek')
+          ? 'DeepSeek'
+          : '其他';
+  return { id, label: id, badge: group, group };
+}
+
+export const useAppStore = create<AppStoreState>((set, get) => ({
+  initialized: false,
+  nav: 'workspace',
+  engine: 'local',
+  theme: 'light',
+  rightDrawerOpen: false,
+  showSettings: false,
+  showPushModal: false,
+
+  auth: EMPTY_AUTH,
+  customApiBaseUrl: '',
+  customApiKey: '',
+  models: DEFAULT_GATEWAY_MODELS,
+  selectedModel: 'claude-sonnet-4-6',
+
+  workdir: '',
+  sessions: [],
+  activeSessionId: null,
+  pendingPromptDraft: '',
+
+  isStreaming: false,
+  activeStreamId: null,
+  abortedFlag: false,
+  pendingApproval: null,
+
+  installedSkills: [],
+  disabledSkillSlugs: [],
+
+  mcpConnected: false,
+  mcpTools: [],
+  mcpError: null,
+
+  toast: null,
+
+  showToast: (kind, text) => {
+    set({ toast: { kind, text } });
+    window.setTimeout(() => {
+      if (get().toast?.text === text) set({ toast: null });
+    }, 4500);
+  },
+  clearToast: () => set({ toast: null }),
+
+  persist: () => {
+    const s = get();
+    const payload: PersistedState = {
+      auth: s.auth,
+      theme: s.theme,
+      workdir: s.workdir,
+      selectedModel: s.selectedModel,
+      customApiBaseUrl: s.customApiBaseUrl,
+      customApiKey: s.customApiKey,
+      disabledSkillSlugs: s.disabledSkillSlugs,
+      sessions: s.sessions.slice(0, 40),
+    };
+    void tauriApi.stateSave(JSON.stringify(payload)).catch(() => {});
+  },
+
+  bootstrap: async () => {
+    if (get().initialized) return;
+
+    // 1. Seed 6 official SKILL.md packages idempotently
+    for (const sk of OFFICIAL_SKILLS) {
+      await tauriApi.skillsWritePackage(sk.slug, sk.skillMd).catch(() => {});
+    }
+
+    // 2. Load default workdir & persisted state
+    const defaultDir = await tauriApi.getDefaultWorkdir().catch(() => '');
+    let loaded: Partial<PersistedState> = {};
+    try {
+      const raw = await tauriApi.stateLoad();
+      if (raw) loaded = JSON.parse(raw) as Partial<PersistedState>;
+    } catch {
+      loaded = {};
+    }
+
+    const auth = loaded.auth?.desktopSessionToken
+      ? { ...EMPTY_AUTH, ...loaded.auth, signedIn: Boolean(loaded.auth.account && loaded.auth.desktopSessionToken) }
+      : EMPTY_AUTH;
+
+    set({
+      initialized: true,
+      auth,
+      theme: loaded.theme || 'light',
+      workdir: loaded.workdir || defaultDir,
+      selectedModel: loaded.selectedModel || 'claude-sonnet-4-6',
+      customApiBaseUrl: loaded.customApiBaseUrl || '',
+      customApiKey: loaded.customApiKey || '',
+      disabledSkillSlugs: Array.isArray(loaded.disabledSkillSlugs) ? loaded.disabledSkillSlugs : [],
+      sessions: Array.isArray(loaded.sessions) ? loaded.sessions : [],
+    });
+
+    await get().reloadInstalledSkills();
+
+    // 3. If signed in, refresh profile/unmasked token, fetch live 13 models & live-connect MCP
+    if (auth.signedIn) {
+      await get().refreshAuth();
+      void get().syncLiveModels();
+      void get().connectMemoryMcp();
+    }
+
+    // 4. Consume cold-start deep link if launched via lengchuang://
+    const pendingUrl = await tauriApi.takePendingDeepLink().catch(() => null);
+    if (pendingUrl) {
+      try {
+        const parsed = new URL(pendingUrl);
+        const ticket = parsed.searchParams.get('ticket');
+        if (ticket) await get().redeemTicket(ticket);
+      } catch {
+        // ignore invalid deep link
+      }
+    }
+  },
+
+  setNav: (nav) => set({ nav }),
+  setEngine: (engine) => set({ engine }),
+  setTheme: (theme) => {
+    set({ theme });
+    get().persist();
+  },
+  setRightDrawerOpen: (rightDrawerOpen) => set({ rightDrawerOpen }),
+  setShowSettings: (showSettings) => set({ showSettings }),
+  setShowPushModal: (showPushModal) => set({ showPushModal }),
+  setSelectedModel: (selectedModel) => {
+    set({ selectedModel });
+    get().persist();
+  },
+  setWorkdir: (workdir) => {
+    set({ workdir });
+    get().persist();
+  },
+  setPendingPromptDraft: (pendingPromptDraft) => set({ pendingPromptDraft }),
+  setCustomGateway: (customApiBaseUrl, customApiKey) => {
+    set({ customApiBaseUrl: customApiBaseUrl.trim(), customApiKey: customApiKey.trim() });
+    get().persist();
+  },
+
+  openBrowserLogin: async () => {
+    await openUrl(`${PRISM_AI_BASE}/desktop-auth`);
+  },
+
+  redeemTicket: async (ticket: string) => {
+    const clean = ticket.trim();
+    if (!clean) return false;
+    try {
+      const data = await nativeJson<{
+        account: PrismAuthSession['account'];
+        desktopSessionToken: string;
+        apiGateway: {
+          baseUrl: string;
+          tokenPrefix: string | null;
+          tokenValue: string | null;
+        };
+        mcpMemory: {
+          url: string;
+          token: string | null;
+        };
+        ssoUrls: PrismAuthSession['ssoUrls'];
+      }>({
+        method: 'POST',
+        url: `${PRISM_AI_BASE}/api/ecosystem/desktop-auth`,
+        body: { ticket: clean },
+      });
+
+      const nextAuth: PrismAuthSession = {
+        signedIn: true,
+        account: data.account,
+        desktopSessionToken: data.desktopSessionToken,
+        apiBaseUrl: data.apiGateway?.baseUrl || PRISM_FASTAPI_BASE,
+        apiToken:
+          data.apiGateway?.tokenValue && !data.apiGateway.tokenValue.includes('*')
+            ? data.apiGateway.tokenValue
+            : null,
+        apiTokenPrefix: data.apiGateway?.tokenPrefix ?? null,
+        mcpMemoryUrl: data.mcpMemory?.url || PRISM_MCP_MEMORY_URL,
+        mcpMemoryToken: data.mcpMemory?.token ?? null,
+        ssoUrls: data.ssoUrls || EMPTY_AUTH.ssoUrls,
+        updatedAt: Date.now(),
+      };
+
+      set({ auth: nextAuth });
+      get().persist();
+      get().showToast('success', `欢迎回来，${data.account?.displayName || '开发者'}！已直连棱创 3 折网关与共享记忆。`);
+      await Promise.all([get().syncLiveModels(), get().connectMemoryMcp()]);
+      return true;
+    } catch (err) {
+      get().showToast('error', err instanceof Error ? err.message : '登录票据兑换失败');
+      return false;
+    }
+  },
+
+  refreshAuth: async () => {
+    const cur = get().auth;
+    if (!cur.desktopSessionToken) return;
+    try {
+      const data = await nativeJson<{
+        account: PrismAuthSession['account'];
+        apiGateway: {
+          baseUrl: string;
+          tokenPrefix: string | null;
+          tokenValue: string | null;
+        };
+        ssoUrls: PrismAuthSession['ssoUrls'];
+      }>({
+        method: 'POST',
+        url: `${PRISM_AI_BASE}/api/ecosystem/desktop-auth`,
+        headers: {
+          Authorization: `Bearer ${cur.desktopSessionToken}`,
+          'X-LC-Desktop-Session': cur.desktopSessionToken,
+        },
+        body: { action: 'refresh' },
+      });
+
+      const nextToken =
+        data.apiGateway?.tokenValue && !data.apiGateway.tokenValue.includes('*')
+          ? data.apiGateway.tokenValue
+          : cur.apiToken;
+
+      set({
+        auth: {
+          ...cur,
+          signedIn: true,
+          account: data.account,
+          apiBaseUrl: data.apiGateway?.baseUrl || cur.apiBaseUrl,
+          apiToken: nextToken,
+          apiTokenPrefix: data.apiGateway?.tokenPrefix ?? cur.apiTokenPrefix,
+          ssoUrls: data.ssoUrls || cur.ssoUrls,
+          updatedAt: Date.now(),
+        },
+      });
+      get().persist();
+    } catch {
+      // Keep cached session if temporarily offline
+    }
+  },
+
+  logout: () => {
+    memoryMcpClient.disconnect();
+    set({
+      auth: EMPTY_AUTH,
+      mcpConnected: false,
+      mcpTools: [],
+      mcpError: null,
+    });
+    get().persist();
+    get().showToast('info', '已退出棱创 AI 账号');
+  },
+
+  syncLiveModels: async () => {
+    const s = get();
+    const token = s.customApiKey || s.auth.apiToken;
+    const baseUrl = (s.customApiBaseUrl || s.auth.apiBaseUrl || PRISM_FASTAPI_BASE).replace(/\/+$/, '');
+    if (!token) return;
+    try {
+      const res = await nativeJson<{ data?: Array<{ id: string }> }>({
+        method: 'GET',
+        url: `${baseUrl}/models`,
+        headers: { Authorization: `Bearer ${token}` },
+        timeoutMs: 10_000,
+      });
+      const ids = (res.data || []).map((m) => m.id).filter(Boolean);
+      if (ids.length === 0) return;
+      // Preserve curated order first, append any extra live models
+      const curatedIds = new Set(DEFAULT_GATEWAY_MODELS.map((m) => m.id));
+      const merged: GatewayModel[] = [
+        ...DEFAULT_GATEWAY_MODELS.filter((m) => ids.includes(m.id)),
+        ...ids.filter((id) => !curatedIds.has(id)).map(modelLabelMeta),
+      ];
+      const nextSelected = ids.includes(s.selectedModel) ? s.selectedModel : merged[0].id;
+      set({ models: merged, selectedModel: nextSelected });
+    } catch {
+      // Keep curated default models
+    }
+  },
+
+  connectMemoryMcp: async () => {
+    const { mcpMemoryUrl, mcpMemoryToken } = get().auth;
+    if (!mcpMemoryUrl || !mcpMemoryToken) {
+      set({ mcpConnected: false, mcpTools: [], mcpError: null });
+      return;
+    }
+    try {
+      const tools = await memoryMcpClient.connect(mcpMemoryUrl, mcpMemoryToken);
+      set({ mcpConnected: true, mcpTools: tools, mcpError: null });
+    } catch (err) {
+      set({
+        mcpConnected: false,
+        mcpTools: [],
+        mcpError: err instanceof Error ? err.message : '共享记忆 MCP 连接失败',
+      });
+    }
+  },
+
+  reloadInstalledSkills: async () => {
+    try {
+      const list = await tauriApi.skillsListInstalled(OFFICIAL_SKILL_SLUGS);
+      const disabled = new Set(get().disabledSkillSlugs);
+      set({
+        installedSkills: list.map((s) => ({ ...s, enabled: !disabled.has(s.slug) })),
+      });
+    } catch {
+      // ignore
+    }
+  },
+
+  toggleSkillEnabled: (slug) => {
+    const cur = new Set(get().disabledSkillSlugs);
+    if (cur.has(slug)) cur.delete(slug);
+    else cur.add(slug);
+    const nextDisabled = Array.from(cur);
+    set({
+      disabledSkillSlugs: nextDisabled,
+      installedSkills: get().installedSkills.map((s) => ({
+        ...s,
+        enabled: !cur.has(s.slug),
+      })),
+    });
+    get().persist();
+  },
+
+  newSession: () => {
+    set({ activeSessionId: null, nav: 'workspace', engine: 'local' });
+  },
+
+  selectSession: (id) => {
+    set({ activeSessionId: id, nav: 'workspace', engine: 'local' });
+  },
+
+  deleteSession: (id) => {
+    const next = get().sessions.filter((s) => s.id !== id);
+    set({
+      sessions: next,
+      activeSessionId: get().activeSessionId === id ? null : get().activeSessionId,
+    });
+    get().persist();
+  },
+
+  resolveApproval: (decision) => {
+    const pending = get().pendingApproval;
+    if (pending) {
+      set({ pendingApproval: null });
+      pending.resolve(decision);
+    }
+  },
+
+  stopStreaming: async () => {
+    set({ abortedFlag: true });
+    const streamId = get().activeStreamId;
+    if (streamId) {
+      await tauriApi.chatStreamAbort(streamId).catch(() => {});
+    }
+    const pending = get().pendingApproval;
+    if (pending) {
+      set({ pendingApproval: null });
+      pending.resolve('deny');
+    }
+    set({ isStreaming: false, activeStreamId: null });
+  },
+
+  sendMessage: async (rawPrompt: string) => {
+    const prompt = rawPrompt.trim();
+    if (!prompt || get().isStreaming) return;
+
+    const s = get();
+    const apiKey = s.customApiKey || s.auth.apiToken;
+    const baseUrl = s.customApiBaseUrl || s.auth.apiBaseUrl || PRISM_FASTAPI_BASE;
+    if (!apiKey) {
+      get().showToast('error', '请先点击左侧「登录棱创 AI」一键直连 3 折通道，或在设置中配置自定义 Key。');
+      return;
+    }
+
+    let sessionId = s.activeSessionId;
+    let sessions = [...s.sessions];
+
+    if (!sessionId) {
+      sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const newSess: ChatSession = {
+        id: sessionId,
+        title: prompt.replace(/^\/[a-z0-9_-]+\s*/i, '').slice(0, 28) || '新任务',
+        workdir: s.workdir,
+        model: s.selectedModel,
+        messages: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      sessions = [newSess, ...sessions];
+    }
+
+    const userMsg: ChatMessage = {
+      id: `m_u_${Date.now()}`,
+      role: 'user',
+      content: prompt,
+      createdAt: Date.now(),
+    };
+    const assistantMsgId = `m_a_${Date.now() + 1}`;
+    const assistantMsg: ChatMessage = {
+      id: assistantMsgId,
+      role: 'assistant',
+      content: '',
+      toolTraces: [],
+      model: s.selectedModel,
+      createdAt: Date.now(),
+    };
+
+    const currentSess = sessions.find((item) => item.id === sessionId)!;
+    const history = currentSess.messages.map((m) => ({ role: m.role, content: m.content }));
+
+    sessions = sessions.map((item) =>
+      item.id === sessionId
+        ? {
+            ...item,
+            model: s.selectedModel,
+            updatedAt: Date.now(),
+            messages: [...item.messages, userMsg, assistantMsg],
+          }
+        : item
+    );
+
+    set({
+      sessions,
+      activeSessionId: sessionId,
+      isStreaming: true,
+      abortedFlag: false,
+      pendingPromptDraft: '',
+    });
+
+    if (!sessionApprovedShellMap.has(sessionId)) {
+      sessionApprovedShellMap.set(sessionId, new Set());
+    }
+
+    const updateAssistant = (patch: Partial<ChatMessage>) => {
+      set((state) => ({
+        sessions: state.sessions.map((sess) =>
+          sess.id === sessionId
+            ? {
+                ...sess,
+                updatedAt: Date.now(),
+                messages: sess.messages.map((m) =>
+                  m.id === assistantMsgId ? { ...m, ...patch } : m
+                ),
+              }
+            : sess
+        ),
+      }));
+    };
+
+    try {
+      const enabledSkills = get().installedSkills.filter((sk) => sk.enabled !== false);
+      const res = await runAgentTurn({
+        baseUrl,
+        apiKey,
+        model: s.selectedModel,
+        workdir: currentSess.workdir || s.workdir,
+        history,
+        userPrompt: prompt,
+        enabledSkills,
+        sessionAutoApprovedShell: sessionApprovedShellMap.get(sessionId)!,
+        requestApproval: (info) =>
+          new Promise((resolve) => {
+            set({ pendingApproval: { ...info, resolve } });
+          }),
+        onStreamId: (streamId) => set({ activeStreamId: streamId }),
+        isAborted: () => get().abortedFlag,
+        onUpdate: (content, toolTraces) => updateAssistant({ content, toolTraces }),
+      });
+
+      updateAssistant({
+        content: res.content || (res.toolTraces.length > 0 ? '操作已完成。' : ''),
+        toolTraces: res.toolTraces,
+      });
+
+      // Notify if window is unfocused in background
+      if (document.hidden) {
+        let granted = await isPermissionGranted().catch(() => false);
+        if (!granted) {
+          granted = (await requestPermission().catch(() => 'denied')) === 'granted';
+        }
+        if (granted) {
+          sendNotification({
+            title: '棱创 AI 任务已完成',
+            body: `「${currentSess.title}」已生成结果，点击查看。`,
+          });
+        }
+      }
+    } catch (err) {
+      updateAssistant({
+        error: err instanceof Error ? err.message : '模型调用失败，请稍后重试。',
+      });
+    } finally {
+      set({ isStreaming: false, activeStreamId: null, pendingApproval: null });
+      get().persist();
+    }
+  },
+}));

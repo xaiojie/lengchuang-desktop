@@ -1,0 +1,63 @@
+name: Build & Release Prism AI Desktop (macOS + Windows)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: '--target aarch64-apple-darwin --bundles dmg'
+          - platform: macos-latest
+            args: '--target x86_64-apple-darwin --bundles dmg'
+          - platform: windows-latest
+            args: '--target x86_64-pc-windows-msvc --bundles nsis'
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build Tauri app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: '棱创 AI 桌面版 ${{ github.ref_name }}'
+          releaseBody: |
+            棱创 AI 桌面版双端安装包（macOS Apple Silicon / Intel `.dmg` + Windows 64位 `.exe`）。
+            采用 Tauri v2 原生架构，内置本机直操 + 棱创云沙箱双引擎、3 折模型直连网关、SKILL.md 技能广场与多端共享记忆 MCP。
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
