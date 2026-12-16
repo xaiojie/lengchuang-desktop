@@ -1,20 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
+  ArrowLeft,
   ArrowUpRight,
   Bot,
   CheckCircle2,
+  Clock,
   ExternalLink,
   Film,
+  Flame,
   Image as ImageIcon,
   KeyRound,
   Loader2,
   Newspaper,
+  Package,
   RefreshCw,
+  Scale,
   Search,
   Send,
   ShoppingBag,
   Sparkles,
+  Store,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -26,9 +32,20 @@ interface MallProductItem {
   sku: string;
   name: string;
   category: string;
+  priceCents: number;
   priceYuan: string;
   stock: number | null;
+  sizes?: string[];
+  imageUrl?: string | null;
   productUrl: string;
+}
+
+interface MallCatalogResp {
+  items: MallProductItem[];
+  total: number;
+  shippingCents: number;
+  categories: Array<{ name: string; count: number }>;
+  mallUrl: string;
 }
 
 interface ExternalCompareOffer {
@@ -38,6 +55,7 @@ interface ExternalCompareOffer {
   priceText: string;
   originalPriceText?: string;
   couponText?: string;
+  imageUrl?: string | null;
   priceNote: string;
   url: string;
   merchant?: string;
@@ -70,7 +88,25 @@ interface PrismNewsDigest {
   fetchedAt: string;
 }
 
-/* ── 1. 棱创商城（AI 三平台比价） ────────────────────────────────────────── */
+function resolvePrismMediaUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (/^https?:\/\//i.test(url)) return url;
+  if (url.startsWith('/ai/') || url.startsWith('/mall/')) return `https://www.prism-ai.cn${url}`;
+  return `${PRISM_AI_BASE}${url.startsWith('/') ? '' : '/'}${url}`;
+}
+
+function formatShortTime(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 60) return `${Math.max(1, diffMin)} 分钟前`;
+  if (diffMin < 24 * 60) return `${Math.floor(diffMin / 60)} 小时前`;
+  const d = new Date(ts);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/* ── 1. 棱创商城（对齐网页版：自有现货目录 + AI 三平台自然语言比价） ─────────── */
 export function PrismMallView() {
   const auth = useAppStore((s) => s.auth);
   const setPendingPromptDraft = useAppStore((s) => s.setPendingPromptDraft);
@@ -79,23 +115,55 @@ export function PrismMallView() {
   const showToast = useAppStore((s) => s.showToast);
 
   const [prompt, setPrompt] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [category, setCategory] = useState('');
+  const [catalog, setCatalog] = useState<MallProductItem[]>([]);
+  const [categories, setCategories] = useState<Array<{ name: string; count: number }>>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [shippingCents, setShippingCents] = useState(0);
+  const [loadingCatalog, setLoadingCatalog] = useState(false);
+
+  const [loadingAi, setLoadingAi] = useState(false);
   const [result, setResult] = useState<AiShopCompareResult | null>(null);
+
+  const loadCatalog = useCallback(async (cat: string) => {
+    setLoadingCatalog(true);
+    try {
+      const qs = new URLSearchParams();
+      if (cat.trim()) qs.set('category', cat.trim());
+      qs.set('limit', '24');
+      const data = await nativeJson<MallCatalogResp>({
+        method: 'GET',
+        url: `${PRISM_AI_BASE}/api/ecosystem/mall/products?${qs.toString()}`,
+      });
+      setCatalog(Array.isArray(data.items) ? data.items : []);
+      setTotalCount(data.total ?? data.items?.length ?? 0);
+      setShippingCents(data.shippingCents || 0);
+      if (Array.isArray(data.categories) && data.categories.length > 0) {
+        setCategories(data.categories);
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '加载棱创商城商品失败');
+    } finally {
+      setLoadingCatalog(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCatalog('');
+  }, [loadCatalog]);
 
   const runCompare = async (text = prompt) => {
     const q = text.trim();
-    if (!q) return;
-    setLoading(true);
+    if (!q) {
+      setResult(null);
+      return;
+    }
+    setLoadingAi(true);
     try {
-      const headers: Record<string, string> = {};
-      if (auth.desktopSessionToken) {
-        headers.Authorization = `Bearer ${auth.desktopSessionToken}`;
-        headers['X-LC-Desktop-Session'] = auth.desktopSessionToken;
-      }
       const data = await nativeJson<AiShopCompareResult>({
         method: 'POST',
         url: `${PRISM_AI_BASE}/api/ecosystem/mall/ai-shop`,
-        headers,
+        headers: desktopAuthHeaders(auth.desktopSessionToken),
         body: { prompt: q },
         timeoutMs: 45_000,
       });
@@ -103,7 +171,7 @@ export function PrismMallView() {
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '三平台比价查询失败');
     } finally {
-      setLoading(false);
+      setLoadingAi(false);
     }
   };
 
@@ -125,13 +193,22 @@ export function PrismMallView() {
   return (
     <div className="lc-main">
       <header className="lc-topbar" data-tauri-drag-region>
-        <div className="lc-topbar-title">棱创商城 · AI 三平台自然语言比价</div>
+        <div className="lc-topbar-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <Store size={15} style={{ color: 'var(--action)' }} />
+          棱创商城 · 自有现货 &amp; AI 三平台比价
+        </div>
         <div style={{ display: 'flex', gap: 8 }}>
           {result && (
-            <button type="button" className="lc-btn" onClick={sendToAgent}>
-              <Send size={13} />
-              发回本地 Agent 生成选购报告
-            </button>
+            <>
+              <button type="button" className="lc-btn" onClick={() => setResult(null)}>
+                <ArrowLeft size={13} />
+                返回商城商品
+              </button>
+              <button type="button" className="lc-btn lc-btn-primary" onClick={sendToAgent}>
+                <Send size={13} />
+                发回本地 Agent 出报告
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -139,22 +216,28 @@ export function PrismMallView() {
             onClick={() => void openUrl(auth.ssoUrls.mallUrl || 'https://www.prism-ai.cn/mall/')}
           >
             <ExternalLink size={13} />
-            打开棱创商城
+            打开网页商城
           </button>
         </div>
       </header>
 
       <div className="lc-page">
         <div className="lc-page-inner">
+          {/* AI 3-Platform Search Header */}
           <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
-              <ShoppingBag size={16} />
-              一句话同时比价：棱创现货 + 京东 + 淘宝
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+                <Scale size={16} style={{ color: 'var(--action)' }} />
+                自然语言三平台比价（棱创现货 + 京东 + 淘宝）
+              </div>
+              <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                当前自有现货 {totalCount} 款{shippingCents === 0 ? ' · 全场包邮' : ` · 基础运费 ¥${(shippingCents / 100).toFixed(0)}`}
+              </span>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <input
                 className="lc-input"
-                placeholder="例如：预算 500 元左右，通勤降噪蓝牙耳机，续航长一点..."
+                placeholder="例如：150元以内高腰阔腿西装裤、实用耐摔的保温杯、对比京东和淘宝…"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => {
@@ -164,21 +247,25 @@ export function PrismMallView() {
               <button
                 type="button"
                 className="lc-btn lc-btn-primary"
-                disabled={loading || !prompt.trim()}
+                disabled={loadingAi || !prompt.trim()}
                 onClick={() => void runCompare()}
                 style={{ flexShrink: 0 }}
               >
-                {loading ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
-                {loading ? '比价中...' : 'AI 三平台比价'}
+                {loadingAi ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
+                {loadingAi ? '比价中…' : 'AI 三平台比价'}
               </button>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {['300元以内机械键盘，静音红轴', '适合出差的氮化镓 100W 充电器', '夏季透气男士运动短袖'].map((sample) => (
+              {[
+                '150元以内高腰垂坠阔腿西装裤',
+                '实用耐摔的保温杯或水杯',
+                '厨房好用收纳盒，预算50元以内',
+                '男士轻薄羽绒服，对比京东和淘宝',
+              ].map((sample) => (
                 <button
                   key={sample}
                   type="button"
-                  className="lc-btn"
-                  style={{ fontSize: 11.5, padding: '3px 9px' }}
+                  className="lc-chip"
                   onClick={() => {
                     setPrompt(sample);
                     void runCompare(sample);
@@ -190,7 +277,8 @@ export function PrismMallView() {
             </div>
           </div>
 
-          {result && (
+          {/* Mode A: AI 3-Platform Comparison Results */}
+          {result ? (
             <>
               {result.aiAdvice && (
                 <div className="lc-card" style={{ borderLeft: '3px solid var(--action)' }}>
@@ -203,34 +291,45 @@ export function PrismMallView() {
                 </div>
               )}
 
-              {/* Prism Mall */}
               {result.mallItems.length > 0 && (
                 <div className="lc-card">
                   <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10 }}>
-                    棱创商城自有现货 ({result.mallItems.length})
+                    棱创商城匹配现货 ({result.mallItems.length})
                   </div>
-                  <div className="lc-grid-2">
-                    {result.mallItems.map((item) => (
-                      <div key={item.sku} style={{ padding: 12, borderRadius: 10, border: '1px solid var(--line)', background: 'var(--canvas)' }}>
-                        <div style={{ fontWeight: 600, fontSize: 13 }}>{item.name}</div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
-                          <span style={{ fontWeight: 700, color: 'var(--action)' }}>¥{item.priceYuan}</span>
-                          <button
-                            type="button"
-                            className="lc-btn"
-                            style={{ padding: '3px 8px', fontSize: 11.5 }}
-                            onClick={() => void openUrl(item.productUrl)}
-                          >
-                            去下单 <ArrowUpRight size={12} />
-                          </button>
+                  <div className="lc-product-grid">
+                    {result.mallItems.map((item) => {
+                      const img = resolvePrismMediaUrl(item.imageUrl);
+                      return (
+                        <div key={item.sku} className="lc-product-card">
+                          {img ? (
+                            <img className="lc-product-img" src={img} alt={item.name} loading="lazy" />
+                          ) : (
+                            <div className="lc-product-img lc-product-placeholder">
+                              <ShoppingBag size={24} />
+                            </div>
+                          )}
+                          <div className="lc-product-body">
+                            <span className="lc-badge" data-tone="accent">{item.category}</span>
+                            <div className="lc-product-title">{item.name}</div>
+                            <div className="lc-product-foot">
+                              <span className="lc-product-price">¥{item.priceYuan}</span>
+                              <button
+                                type="button"
+                                className="lc-btn lc-btn-primary"
+                                style={{ padding: '3px 9px', minBlockSize: 26, fontSize: 11.5 }}
+                                onClick={() => void openUrl(item.productUrl)}
+                              >
+                                去下单 <ArrowUpRight size={11} />
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
 
-              {/* JD + Taobao */}
               <div className="lc-grid-2">
                 <div className="lc-card">
                   <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10 }}>
@@ -250,10 +349,10 @@ export function PrismMallView() {
                             <button
                               type="button"
                               className="lc-btn"
-                              style={{ padding: '3px 8px', fontSize: 11.5 }}
+                              style={{ padding: '3px 8px', minBlockSize: 26, fontSize: 11.5 }}
                               onClick={() => void openUrl(o.url)}
                             >
-                              直达 <ArrowUpRight size={12} />
+                              直达 <ArrowUpRight size={11} />
                             </button>
                           </div>
                         </div>
@@ -280,10 +379,10 @@ export function PrismMallView() {
                             <button
                               type="button"
                               className="lc-btn"
-                              style={{ padding: '3px 8px', fontSize: 11.5 }}
+                              style={{ padding: '3px 8px', minBlockSize: 26, fontSize: 11.5 }}
                               onClick={() => void openUrl(o.url)}
                             >
-                              直达 <ArrowUpRight size={12} />
+                              直达 <ArrowUpRight size={11} />
                             </button>
                           </div>
                         </div>
@@ -299,6 +398,121 @@ export function PrismMallView() {
                 </div>
               )}
             </>
+          ) : (
+            /* Mode B: Default Web-Parity Prism Mall Existing Catalog */
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* Category Pills */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="lc-chip"
+                    data-active={category === '' ? 'true' : 'false'}
+                    onClick={() => {
+                      setCategory('');
+                      void loadCatalog('');
+                    }}
+                  >
+                    全部现货 ({totalCount})
+                  </button>
+                  {categories.map((cat) => (
+                    <button
+                      key={cat.name}
+                      type="button"
+                      className="lc-chip"
+                      data-active={category === cat.name ? 'true' : 'false'}
+                      onClick={() => {
+                        setCategory(cat.name);
+                        void loadCatalog(cat.name);
+                      }}
+                    >
+                      {cat.name} ({cat.count})
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="lc-btn"
+                  style={{ minBlockSize: 28, fontSize: 12 }}
+                  onClick={() => void loadCatalog(category)}
+                  disabled={loadingCatalog}
+                >
+                  <RefreshCw size={12} className={loadingCatalog ? 'spin' : undefined} />
+                  刷新货架
+                </button>
+              </div>
+
+              {loadingCatalog && catalog.length === 0 ? (
+                <div className="lc-card" style={{ textAlign: 'center', padding: 40, color: 'var(--muted)' }}>
+                  <Loader2 size={18} className="spin" /> 正在同步棱创商城在售商品…
+                </div>
+              ) : catalog.length === 0 ? (
+                <div className="lc-card" style={{ textAlign: 'center', padding: 40, color: 'var(--muted)' }}>
+                  当前分类暂无在售商品。
+                </div>
+              ) : (
+                <div className="lc-product-grid">
+                  {catalog.map((item) => {
+                    const img = resolvePrismMediaUrl(item.imageUrl);
+                    return (
+                      <article key={item.sku} className="lc-product-card">
+                        {img ? (
+                          <img className="lc-product-img" src={img} alt={item.name} loading="lazy" />
+                        ) : (
+                          <div className="lc-product-img lc-product-placeholder">
+                            <Package size={24} />
+                          </div>
+                        )}
+                        <div className="lc-product-body">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                            <span className="lc-badge" data-tone="accent">
+                              {item.category}
+                            </span>
+                            {item.stock != null && (
+                              <span style={{ fontSize: 11, color: 'var(--muted)' }}>库存 {item.stock}</span>
+                            )}
+                          </div>
+                          <h3 className="lc-product-title" title={item.name}>
+                            {item.name}
+                          </h3>
+                          {item.sizes && item.sizes.length > 0 && (
+                            <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+                              规格：{item.sizes.slice(0, 5).join(' / ')}
+                            </div>
+                          )}
+                          <div className="lc-product-foot">
+                            <span className="lc-product-price">¥{item.priceYuan}</span>
+                            <div style={{ display: 'flex', gap: 5 }}>
+                              <button
+                                type="button"
+                                className="lc-btn"
+                                style={{ padding: '3px 7px', minBlockSize: 26, fontSize: 11 }}
+                                title="对比京东和淘宝同款价格"
+                                onClick={() => {
+                                  const q = `${item.name}，对比京东和淘宝`;
+                                  setPrompt(q);
+                                  void runCompare(q);
+                                }}
+                              >
+                                比价
+                              </button>
+                              <button
+                                type="button"
+                                className="lc-btn lc-btn-primary"
+                                style={{ padding: '3px 8px', minBlockSize: 26, fontSize: 11 }}
+                                onClick={() => void openUrl(item.productUrl)}
+                              >
+                                下单 <ArrowUpRight size={11} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -306,7 +520,7 @@ export function PrismMallView() {
   );
 }
 
-/* ── 2. 棱视资讯（全球热点速览） ────────────────────────────────────────── */
+/* ── 2. 棱视资讯（编辑风新闻杂志排版） ──────────────────────────────────── */
 export function PrismNewsView() {
   const auth = useAppStore((s) => s.auth);
   const setPendingPromptDraft = useAppStore((s) => s.setPendingPromptDraft);
@@ -315,6 +529,7 @@ export function PrismNewsView() {
   const showToast = useAppStore((s) => s.showToast);
 
   const [query, setQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState('');
   const [digest, setDigest] = useState<PrismNewsDigest | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -341,13 +556,20 @@ export function PrismNewsView() {
     void loadNews('', false);
   }, []);
 
+  const filteredItems = (digest?.items || []).filter((item) =>
+    activeCategory ? item.category === activeCategory : true
+  );
+  const leadItem = filteredItems[0] ?? null;
+  const topBriefs = filteredItems.slice(1, 4);
+  const restItems = filteredItems.slice(4);
+
   const analyzeInAgent = (item?: PrismNewsItem) => {
     if (item) {
       setPendingPromptDraft(
         `/prism-news-analyst 请结合这条棱视热点为我深度拆解背景、影响与机会，并在当前工作目录保存为 Markdown 研报：\n标题：${item.title}\n摘要：${item.summary}\n来源：${item.source} (${item.url})`
       );
-    } else if (digest) {
-      const top = digest.items
+    } else if (filteredItems.length > 0) {
+      const top = filteredItems
         .slice(0, 8)
         .map((i, idx) => `${idx + 1}. [${i.category}] ${i.title} — ${i.summary}`)
         .join('\n');
@@ -359,15 +581,24 @@ export function PrismNewsView() {
     setEngine('local');
   };
 
+  const todayStr = new Date().toLocaleDateString('zh-CN', {
+    month: 'long',
+    day: 'numeric',
+    weekday: 'short',
+  });
+
   return (
     <div className="lc-main">
       <header className="lc-topbar" data-tauri-drag-region>
-        <div className="lc-topbar-title">棱视资讯 · 全球科技与产业热点速览</div>
+        <div className="lc-topbar-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <Newspaper size={15} style={{ color: 'var(--action)' }} />
+          棱视资讯 · 全球科技与产业前沿
+        </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          {digest && digest.items.length > 0 && (
-            <button type="button" className="lc-btn" onClick={() => analyzeInAgent()}>
+          {filteredItems.length > 0 && (
+            <button type="button" className="lc-btn lc-btn-primary" onClick={() => analyzeInAgent()}>
               <Send size={13} />
-              一键生成本地研报
+              一键生成今日研报
             </button>
           )}
           <button
@@ -376,84 +607,229 @@ export function PrismNewsView() {
             onClick={() => void openUrl(auth.ssoUrls.newsUrl || 'https://www.prism-ai.cn/prism_news/')}
           >
             <ExternalLink size={13} />
-            打开棱视完整版
+            棱视完整版
           </button>
         </div>
       </header>
 
       <div className="lc-page">
-        <div className="lc-page-inner">
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              className="lc-input"
-              placeholder="按关键词筛选全球科技、AI、财经快讯..."
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void loadNews(query, false);
-              }}
-            />
-            <button type="button" className="lc-btn" onClick={() => void loadNews(query, true)} disabled={loading}>
-              <RefreshCw size={14} className={loading ? 'spin' : undefined} />
-              刷新
-            </button>
+        <div className="lc-page-inner" style={{ maxWidth: 1020 }}>
+          {/* Editorial Masthead + Filter Bar */}
+          <div className="lc-news-masthead">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12 }}>
+              <div>
+                <div className="lc-news-kicker">PRISM INTELLIGENCE BRIEFING · {todayStr}</div>
+                <h2 className="lc-news-banner-title">全球热点编辑部速报</h2>
+              </div>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <div style={{ position: 'relative' }}>
+                  <Search size={13} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--muted)' }} />
+                  <input
+                    className="lc-input"
+                    style={{ width: 230, minBlockSize: 32, paddingLeft: 30, fontSize: 12.5, background: 'var(--surface)' }}
+                    placeholder="搜索热点关键词…"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void loadNews(query, false);
+                    }}
+                  />
+                </div>
+                <button type="button" className="lc-btn" onClick={() => void loadNews(query, true)} disabled={loading}>
+                  <RefreshCw size={13} className={loading ? 'spin' : undefined} />
+                  刷新
+                </button>
+              </div>
+            </div>
+
+            {digest?.categories && digest.categories.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="lc-chip"
+                  data-active={activeCategory === '' ? 'true' : 'false'}
+                  onClick={() => setActiveCategory('')}
+                >
+                  全部频道 ({digest.items.length})
+                </button>
+                {digest.categories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className="lc-chip"
+                    data-active={activeCategory === cat ? 'true' : 'false'}
+                    onClick={() => setActiveCategory(cat)}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {digest?.dailySummary && (
-            <div className="lc-card" style={{ borderLeft: '3px solid var(--action)' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--action)', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Newspaper size={14} />
-                今日热点导读
-              </div>
-              <div style={{ fontSize: 13.5, lineHeight: 1.65 }}>{digest.dailySummary}</div>
-            </div>
-          )}
-
           {loading && !digest ? (
-            <div className="lc-card" style={{ textAlign: 'center', color: 'var(--muted)', padding: 36 }}>
-              <Loader2 size={18} className="spin" /> 正在获取棱视全球快讯...
+            <div className="lc-card" style={{ textAlign: 'center', color: 'var(--muted)', padding: 48 }}>
+              <Loader2 size={18} className="spin" /> 正在同步全球科技与产业快讯…
+            </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="lc-card" style={{ textAlign: 'center', color: 'var(--muted)', padding: 48 }}>
+              当前筛选条件下暂无资讯条目。
             </div>
           ) : (
-            <div className="lc-grid-2">
-              {(digest?.items || []).map((item) => (
-                <article key={item.id} className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <span className="lc-badge" data-tone="accent">
-                      {item.category}
-                    </span>
-                    <span style={{ fontSize: 11, color: 'var(--muted)' }}>{item.source}</span>
+            <>
+              {/* Hero Magazine Split: Lead Story (Left) + Ranked Top 3 (Right) */}
+              {leadItem && (
+                <div className="lc-news-hero">
+                  <article className="lc-news-lead">
+                    <div className="lc-news-lead-top">
+                      <span className="lc-news-hot-pill">
+                        <Flame size={12} />
+                        头条聚焦 · {leadItem.category}
+                      </span>
+                      <span className="lc-news-meta-light">
+                        <Clock size={11} />
+                        {formatShortTime(leadItem.publishedAt) || '刚刚'} · {leadItem.source}
+                      </span>
+                    </div>
+                    <h3 className="lc-news-lead-title">{leadItem.title}</h3>
+                    <p className="lc-news-lead-summary">{leadItem.summary}</p>
+                    {digest?.dailySummary && !activeCategory && (
+                      <div className="lc-news-digest-note">
+                        <strong>导读：</strong>
+                        {digest.dailySummary}
+                      </div>
+                    )}
+                    <div className="lc-news-lead-actions">
+                      <button
+                        type="button"
+                        className="lc-btn-accent"
+                        onClick={() => analyzeInAgent(leadItem)}
+                      >
+                        <Bot size={13} />
+                        交给本地 Agent 深度拆解
+                      </button>
+                      <button
+                        type="button"
+                        className="lc-news-lead-link"
+                        onClick={() => void openUrl(leadItem.url)}
+                      >
+                        阅读原文 <ArrowUpRight size={13} />
+                      </button>
+                    </div>
+                  </article>
+
+                  {/* Top 3 Ranked Sidebar */}
+                  <div className="lc-news-ranked">
+                    <div className="lc-news-ranked-head">热点速递 TOP 3</div>
+                    {topBriefs.map((item, idx) => (
+                      <article key={item.id} className="lc-news-ranked-item">
+                        <div className="lc-news-rank-num">0{idx + 1}</div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                            <span className="lc-badge" data-tone="accent" style={{ fontSize: 10.5 }}>
+                              {item.category}
+                            </span>
+                            <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                              {formatShortTime(item.publishedAt) || item.source}
+                            </span>
+                          </div>
+                          <h4 className="lc-news-ranked-title">{item.title}</h4>
+                          <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                            <button
+                              type="button"
+                              className="lc-link-btn"
+                              onClick={() => analyzeInAgent(item)}
+                            >
+                              <Bot size={11} /> 拆解研报
+                            </button>
+                            <button
+                              type="button"
+                              className="lc-link-btn"
+                              onClick={() => void openUrl(item.url)}
+                            >
+                              原文 <ArrowUpRight size={11} />
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
                   </div>
-                  <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600, lineHeight: 1.45 }}>
-                    {item.title}
-                  </h3>
-                  <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.55, flex: 1 }}>
-                    {item.summary}
-                  </p>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 6, borderTop: '1px solid var(--line)' }}>
-                    <button
-                      type="button"
-                      className="lc-btn"
-                      style={{ padding: '4px 9px', fontSize: 11.5 }}
-                      onClick={() => analyzeInAgent(item)}
-                    >
-                      <Bot size={12} />
-                      交给 Agent 拆解
-                    </button>
-                    <button
-                      type="button"
-                      className="lc-btn"
-                      style={{ padding: '4px 9px', fontSize: 11.5 }}
-                      onClick={() => void openUrl(item.url)}
-                    >
-                      原文 <ArrowUpRight size={12} />
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
+                </div>
+              )}
+
+              {/* Magazine Editorial Feed */}
+              {restItems.length > 0 && (
+                <div className="lc-news-feed-grid">
+                  {restItems.map((item, idx) => (
+                    <article key={item.id} className="lc-news-card">
+                      <div className="lc-news-card-head">
+                        <span className="lc-badge" data-tone="accent">
+                          {item.category}
+                        </span>
+                        <span className="lc-news-card-meta">
+                          #{String(idx + 5).padStart(2, '0')} · {formatShortTime(item.publishedAt) || item.source}
+                        </span>
+                      </div>
+                      <h3 className="lc-news-card-title">{item.title}</h3>
+                      <p className="lc-news-card-summary">{item.summary}</p>
+                      <div className="lc-news-card-foot">
+                        <span style={{ fontSize: 11, color: 'var(--muted)' }}>{item.source}</span>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="lc-link-btn"
+                            onClick={() => analyzeInAgent(item)}
+                          >
+                            <Bot size={12} />
+                            Agent 拆解
+                          </button>
+                          <button
+                            type="button"
+                            className="lc-link-btn"
+                            onClick={() => void openUrl(item.url)}
+                          >
+                            原文 <ArrowUpRight size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/* ── Video First-Frame Cover Player ──────────────────────────────────────── */
+function VideoCoverPlayer({ src, label }: { src: string; label: string }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const frameSrc = src.includes('#') ? src : `${src}#t=0.1`;
+
+  return (
+    <div className="lc-video-frame">
+      <video
+        ref={videoRef}
+        className="lc-media-preview"
+        src={frameSrc}
+        controls
+        playsInline
+        preload="auto"
+        onLoadedData={(e) => {
+          const v = e.currentTarget;
+          if (v.paused && v.currentTime < 0.05 && Number.isFinite(v.duration) && v.duration > 0.2) {
+            try {
+              v.currentTime = 0.12;
+            } catch {
+              // ignore seek errors on restricted streams
+            }
+          }
+        }}
+      />
+      <span className="lc-video-pill">{label}</span>
     </div>
   );
 }
@@ -494,14 +870,7 @@ interface ImageHistoryItem {
   createdAt: string;
 }
 
-function resolvePrismMediaUrl(url: string | null | undefined): string | null {
-  if (!url) return null;
-  if (/^https?:\/\//i.test(url)) return url;
-  if (url.startsWith('/ai/')) return `https://www.prism-ai.cn${url}`;
-  return `${PRISM_AI_BASE}${url.startsWith('/') ? '' : '/'}${url}`;
-}
-
-/* ── 3. AI 创意工坊（视频 / 生图）& 外部 CLI 协同 ──────────────────────────── */
+/* ── 3. AI 创意工坊（视频首帧封面 / 生图）& 外部 CLI 协同 ──────────────────── */
 export function PrismStudioView() {
   const auth = useAppStore((s) => s.auth);
   const redeemTicket = useAppStore((s) => s.redeemTicket);
@@ -605,10 +974,13 @@ export function PrismStudioView() {
   };
 
   useEffect(() => {
-    if (tab === 'videos') void loadVideos();
-    if (tab === 'images') void loadImages();
+    void loadVideos();
+    void loadImages();
+  }, [auth.signedIn]);
+
+  useEffect(() => {
     if (tab === 'cli') void detectClis();
-  }, [tab, auth.signedIn]);
+  }, [tab]);
 
   const handleGenerateVideo = async () => {
     if (!auth.signedIn) {
@@ -810,7 +1182,7 @@ export function PrismStudioView() {
             )}
           </div>
 
-          {/* Tab 1: Native AI Video Studio */}
+          {/* Tab 1: Native AI Video Studio with First-Frame Cover */}
           {tab === 'videos' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div className="lc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -893,16 +1265,19 @@ export function PrismStudioView() {
                     return (
                       <div key={item.id} className="lc-media-card">
                         {src && item.status === 'ready' ? (
-                          <video className="lc-media-preview" src={src} controls preload="metadata" />
+                          <VideoCoverPlayer
+                            src={src}
+                            label={`${item.resolution} · ${item.duration}s`}
+                          />
                         ) : (
-                          <div className="lc-media-preview" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)', fontSize: 12.5 }}>
+                          <div className="lc-video-frame" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9ba1ae', fontSize: 12.5, aspectRatio: '16 / 10' }}>
                             {item.status === 'failed' ? '生成失败（已自动退还积分）' : `渲染状态：${item.status}`}
                           </div>
                         )}
                         <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                             <span className="lc-badge" data-tone={item.status === 'ready' ? 'success' : 'accent'}>
-                              {item.modelDisplayName} · {item.resolution} · {item.duration}s
+                              {item.modelDisplayName}
                             </span>
                             <button
                               type="button"

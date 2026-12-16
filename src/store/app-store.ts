@@ -57,6 +57,7 @@ interface PersistedState {
   customApiKey: string;
   disabledSkillSlugs: string[];
   sessions: ChatSession[];
+  linkedCloudProjects?: Record<string, { projectId: string; title: string }>;
 }
 
 export function desktopAuthHeaders(token: string | null | undefined): Record<string, string> {
@@ -84,6 +85,7 @@ interface AppStoreState {
   selectedModel: string;
 
   workdir: string;
+  linkedCloudProjects: Record<string, { projectId: string; title: string }>;
   sessions: ChatSession[];
   activeSessionId: string | null;
   pendingPromptDraft: string;
@@ -122,6 +124,7 @@ interface AppStoreState {
   setShowPushModal: (open: boolean, targetProjectId?: string | null) => void;
   setSelectedModel: (modelId: string) => void;
   setWorkdir: (dir: string) => void;
+  linkWorkdirToCloudProject: (dir: string, projectId: string, title: string) => void;
   setPendingPromptDraft: (text: string) => void;
   setCustomGateway: (baseUrl: string, apiKey: string) => void;
   updateAccountLocal: (patch: Partial<NonNullable<PrismAuthSession['account']>>) => void;
@@ -190,6 +193,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   selectedModel: 'claude-sonnet-4-6',
 
   workdir: '',
+  linkedCloudProjects: {},
   sessions: [],
   activeSessionId: null,
   pendingPromptDraft: '',
@@ -235,6 +239,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       customApiBaseUrl: s.customApiBaseUrl,
       customApiKey: s.customApiKey,
       disabledSkillSlugs: s.disabledSkillSlugs,
+      linkedCloudProjects: s.linkedCloudProjects,
       // Persist local sessions only; cloud sessions always sync fresh from server
       sessions: s.sessions.filter((item) => item.source !== 'cloud').slice(0, 40),
     };
@@ -265,11 +270,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
       : EMPTY_AUTH;
 
+    // Migrate legacy English default folder name to Chinese "棱创工作区"
+    const rawLoadedDir = loaded.workdir || '';
+    const resolvedWorkdir =
+      !rawLoadedDir || /[/\\]LengchuangWorkspace$/i.test(rawLoadedDir)
+        ? defaultDir
+        : rawLoadedDir;
+
     set({
       initialized: true,
       auth,
       theme: loaded.theme || 'light',
-      workdir: loaded.workdir || defaultDir,
+      workdir: resolvedWorkdir,
+      linkedCloudProjects: loaded.linkedCloudProjects || {},
       selectedModel: loaded.selectedModel || 'claude-sonnet-4-6',
       customApiBaseUrl: loaded.customApiBaseUrl || '',
       customApiKey: loaded.customApiKey || '',
@@ -321,6 +334,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   setWorkdir: (workdir) => {
     set({ workdir });
+    get().persist();
+  },
+  linkWorkdirToCloudProject: (dir, projectId, title) => {
+    set((s) => ({
+      workdir: dir,
+      linkedCloudProjects: {
+        ...s.linkedCloudProjects,
+        [dir]: { projectId, title },
+      },
+    }));
     get().persist();
   },
   setPendingPromptDraft: (pendingPromptDraft) => set({ pendingPromptDraft }),

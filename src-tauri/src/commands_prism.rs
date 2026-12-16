@@ -650,3 +650,216 @@ pub fn cli_bootstrap_external(
         },
     }
 }
+
+// ── Pull Cloud Project Files to Local Directory ────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullProjectArgs {
+    pub project_id: String,
+    pub thread_id: Option<String>,
+    pub target_dir: String,
+    pub session_token: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullProjectResult {
+    pub success: bool,
+    pub target_dir: String,
+    pub file_count: usize,
+    pub source_kind: String,
+    pub error: Option<String>,
+}
+
+fn safe_write_rel_file(root: &std::path::Path, rel_raw: &str, bytes: &[u8]) -> Result<bool, String> {
+    let rel = rel_raw
+        .trim()
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .replace('\\', "/");
+    if rel.is_empty() || rel.contains("..") {
+        return Ok(false);
+    }
+    if let Some(first_seg) = rel.split('/').next() {
+        if SKIP_DIRS.contains(&first_seg) {
+            return Ok(false);
+        }
+    }
+    let full = root.join(&rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    fs::write(&full, bytes).map_err(|e| format!("写入文件 {rel} 失败: {e}"))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn prism_pull_project(args: PullProjectArgs) -> Result<PullProjectResult, String> {
+    let target = PathBuf::from(&args.target_dir);
+    fs::create_dir_all(&target).map_err(|e| format!("无法创建目标文件夹: {e}"))?;
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("HTTP 初始化失败: {e}"))?;
+
+    let auth_bearer = format!("Bearer {}", args.session_token.trim());
+    let thread_qs = args
+        .thread_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|t| format!("?thread={}", urlencoding_simple(t)))
+        .unwrap_or_default();
+
+    let mut written = 0usize;
+    let mut source_kind = "sandbox".to_string();
+
+    // Strategy A: Pull live files from cloud Docker sandbox
+    let list_url = format!("{PRISM_AI_BASE}/api/sandbox/{}/files{thread_qs}", args.project_id);
+    if let Ok(resp) = client
+        .get(&list_url)
+        .header("Authorization", &auth_bearer)
+        .header("X-LC-Desktop-Session", args.session_token.trim())
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                let mut paths: Vec<String> = Vec::new();
+                if let Some(arr) = val.get("files").and_then(|v| v.as_array()) {
+                    for entry in arr {
+                        if let Some(s) = entry.as_str() {
+                            paths.push(s.to_string());
+                        } else if let Some(obj) = entry.as_object() {
+                            let is_dir = obj
+                                .get("isDir")
+                                .or_else(|| obj.get("type"))
+                                .map(|v| v.as_bool() == Some(true) || v.as_str() == Some("dir") || v.as_str() == Some("directory"))
+                                .unwrap_or(false);
+                            if !is_dir {
+                                if let Some(p) = obj.get("path").and_then(|v| v.as_str()) {
+                                    paths.push(p.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                for rel in paths.into_iter().take(200) {
+                    let sep = if thread_qs.is_empty() { "?" } else { "&" };
+                    let file_url = format!(
+                        "{PRISM_AI_BASE}/api/sandbox/{}/files{thread_qs}{sep}path={}&raw=1",
+                        args.project_id,
+                        urlencoding_simple(&rel)
+                    );
+                    if let Ok(fresp) = client
+                        .get(&file_url)
+                        .header("Authorization", &auth_bearer)
+                        .header("X-LC-Desktop-Session", args.session_token.trim())
+                        .send()
+                        .await
+                    {
+                        if fresp.status().is_success() {
+                            if let Ok(bytes) = fresp.bytes().await {
+                                if safe_write_rel_file(&target, &rel, &bytes)? {
+                                    written += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Strategy B: Fallback to latest version bundle or rendered HTML source
+    if written == 0 {
+        let ver_url = format!("{PRISM_AI_BASE}/api/projects/{}/versions{thread_qs}", args.project_id);
+        let resp = client
+            .get(&ver_url)
+            .header("Authorization", &auth_bearer)
+            .header("X-LC-Desktop-Session", args.session_token.trim())
+            .send()
+            .await
+            .map_err(|e| format!("拉取云端版本源码失败: {e}"))?;
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if let Some(bundle) = val.get("bundle") {
+                    if let Some(files_map) = bundle.get("files").and_then(|v| v.as_object()) {
+                        source_kind = "bundle".to_string();
+                        for (rel, content_val) in files_map {
+                            if let Some(text) = content_val.as_str() {
+                                if safe_write_rel_file(&target, rel, text.as_bytes())? {
+                                    written += 1;
+                                }
+                            } else if let Some(obj) = content_val.as_object() {
+                                if let Some(text) = obj.get("content").and_then(|v| v.as_str()) {
+                                    if safe_write_rel_file(&target, rel, text.as_bytes())? {
+                                        written += 1;
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(files_arr) = bundle.get("files").and_then(|v| v.as_array()) {
+                        source_kind = "bundle".to_string();
+                        for item in files_arr {
+                            if let (Some(rel), Some(text)) = (
+                                item.get("path").and_then(|v| v.as_str()),
+                                item.get("content").and_then(|v| v.as_str()),
+                            ) {
+                                if safe_write_rel_file(&target, rel, text.as_bytes())? {
+                                    written += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if written == 0 {
+                    if let Some(html) = val.get("source").and_then(|v| v.as_str()) {
+                        if !html.trim().is_empty() {
+                            source_kind = "html".to_string();
+                            if safe_write_rel_file(&target, "index.html", html.as_bytes())? {
+                                written += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if written == 0 {
+        return Ok(PullProjectResult {
+            success: false,
+            target_dir: args.target_dir,
+            file_count: 0,
+            source_kind,
+            error: Some("该云端项目尚未生成源码文件，请先在云端发送一条需求生成代码。".to_string()),
+        });
+    }
+
+    Ok(PullProjectResult {
+        success: true,
+        target_dir: args.target_dir,
+        file_count: written,
+        source_kind,
+        error: None,
+    })
+}
+
+fn urlencoding_simple(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}

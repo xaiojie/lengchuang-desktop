@@ -42,7 +42,7 @@ pub fn get_default_workdir() -> Result<String, String> {
     let base = dirs::document_dir()
         .or_else(dirs::home_dir)
         .ok_or_else(|| "无法获取默认工作目录".to_string())?;
-    let dir = base.join("LengchuangWorkspace");
+    let dir = base.join("棱创工作区");
     fs::create_dir_all(&dir).map_err(|e| format!("创建默认工作目录失败: {e}"))?;
     Ok(dir.to_string_lossy().to_string())
 }

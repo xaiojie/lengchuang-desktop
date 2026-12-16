@@ -128,6 +128,20 @@ export const tauriApi = {
       error?: string;
     }>('prism_push_workspace', { args }),
 
+  pullProjectToLocal: (args: {
+    projectId: string;
+    threadId?: string;
+    targetDir: string;
+    sessionToken: string;
+  }) =>
+    invoke<{
+      success: boolean;
+      targetDir: string;
+      fileCount: number;
+      sourceKind: string;
+      error?: string;
+    }>('prism_pull_project', { args }),
+
   detectExternalClis: () => invoke<ExternalCliStatus[]>('cli_detect_external'),
   bootstrapExternalCli: (tool: 'claude' | 'codex', apiToken?: string, mcpToken?: string) =>
     invoke<{ success: boolean; configPath?: string; backupPath?: string; error?: string }>(

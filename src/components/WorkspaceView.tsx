@@ -112,6 +112,8 @@ export function WorkspaceView() {
   const selectedModel = useAppStore((s) => s.selectedModel);
   const setSelectedModel = useAppStore((s) => s.setSelectedModel);
   const workdir = useAppStore((s) => s.workdir);
+  const linkedCloudProjects = useAppStore((s) => s.linkedCloudProjects);
+  const openCloudProject = useAppStore((s) => s.openCloudProject);
   const setWorkdir = useAppStore((s) => s.setWorkdir);
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -144,6 +146,7 @@ export function WorkspaceView() {
   const activeModel = models.find((m) => m.id === selectedModel) ?? models[0];
   const enabledSkills = installedSkills.filter((s) => s.enabled !== false);
   const shortWorkdir = workdir ? workdir.split(/[/\\]/).filter(Boolean).pop() || workdir : '选择目录';
+  const linkedCloud = workdir ? linkedCloudProjects[workdir] ?? null : null;
 
   useEffect(() => {
     if (pendingPromptDraft) {
@@ -195,6 +198,18 @@ export function WorkspaceView() {
           {activeSession ? activeSession.title : '棱创 AI · 本地与云沙箱工作区'}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {linkedCloud && (
+            <button
+              type="button"
+              className="lc-status-pill"
+              style={{ cursor: 'pointer', borderColor: 'color-mix(in oklab, var(--action) 40%, var(--line))', color: 'var(--action)' }}
+              title={`当前本地文件夹关联云项目「${linkedCloud.title}」，点击切到云服务器查看`}
+              onClick={() => openCloudProject(linkedCloud.projectId)}
+            >
+              <Cloud size={12} />
+              已关联云项目：{linkedCloud.title}
+            </button>
+          )}
           <span className="lc-status-pill" title="lengchuang-memory 共享记忆 MCP 连接状态">
             <span className="lc-dot" data-ok={mcpConnected ? 'true' : 'false'} />
             {mcpConnected ? `共享记忆 MCP (${mcpTools.length} 工具)` : 'MCP 未连接'}
@@ -492,10 +507,10 @@ export function WorkspaceView() {
                 type="button"
                 className="lc-btn-accent"
                 style={{ minBlockSize: 28, fontSize: 12, padding: '0 10px' }}
-                onClick={() => setShowPushModal(true)}
+                onClick={() => setShowPushModal(true, linkedCloud?.projectId ?? null)}
               >
                 <CloudUpload size={13} aria-hidden="true" />
-                一键推云发布
+                {linkedCloud ? '同步推回云端' : '一键推云发布'}
               </button>
             </div>
           </div>

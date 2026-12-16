@@ -155,6 +155,7 @@ pub fn run() {
             commands_prism::state_save,
             commands_prism::http_request,
             commands_prism::prism_push_workspace,
+            commands_prism::prism_pull_project,
             commands_prism::cli_detect_external,
             commands_prism::cli_bootstrap_external,
             commands_chat::chat_stream_start,
